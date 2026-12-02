@@ -1,6 +1,6 @@
 """
 Spectral Glimpse: main.py
-VERSION: 2026-12-01.a
+VERSION: 2026-12-02.a
 -------
 Entrypoint for the Spectral Glimpse pipeline.
 Runs the full pipeline:
@@ -12,6 +12,8 @@ Runs the full pipeline:
   5. Mosaic and clip to California
   6. Upload final COGs to Cloudflare R2
   7. Write one manifest entry per unique acquisition date
+  8. Delete COGs for dates that fall out of the rolling 2-year window
+  9. Render colored map overlays (PNG, Web Mercator) for the newest date
 
 Designed to run as a Cloud Run job on a schedule (every 8 days).
 Credentials are passed as environment variables, never hardcoded.
@@ -36,16 +38,23 @@ from pathlib import Path
 from datetime import date, timedelta
 from pipeline.fetch import authenticate, search_tiles, download_tiles, granule_date_key
 from pipeline.cog import extract_bands, write_cog
-from pipeline.indices import compute_indices
+from pipeline.indices import compute_indices, INDEX_META
+from pipeline.overlay import render_overlay
 from pipeline.mosaic import fetch_california_boundary, mosaic_and_clip, INDEX_NAMES
 
 
 # ── PATHS ────────────────────────────────────────────────────────────────────
-DATA_DIR   = Path("/tmp/data/raw")
-TILE_DIR   = Path("/tmp/data/tiles")
-OUTPUT_DIR = Path("/tmp/data/mosaic")
+DATA_DIR    = Path("/tmp/data/raw")
+TILE_DIR    = Path("/tmp/data/tiles")
+OUTPUT_DIR  = Path("/tmp/data/mosaic")
+OVERLAY_DIR = Path("/tmp/data/overlay")
 
-for d in [DATA_DIR, TILE_DIR, OUTPUT_DIR]:
+# Bump this to force every overlay to re-render on the next run
+# (for example after changing a palette or the overlay resolution).
+OVERLAY_VERSION = 1
+MANIFEST_MAX    = 92   # rolling 2-year window of 8-day composites
+
+for d in [DATA_DIR, TILE_DIR, OUTPUT_DIR, OVERLAY_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 
@@ -95,19 +104,22 @@ def group_files_by_date(hdf_files: list) -> dict:
 
 
 # ── MANIFEST READ ────────────────────────────────────────────────────────────
+def read_manifest() -> list:
+    s3     = get_r2_client()
+    bucket = os.environ["R2_BUCKET_NAME"]
+    try:
+        resp = s3.get_object(Bucket=bucket, Key="manifest.json")
+        return json.loads(resp["Body"].read().decode("utf-8"))
+    except Exception:
+        return []
+
+
 def get_processed_dates() -> set:
     """
     Returns the set of YYYYMMDD dates already in the manifest,
     so the pipeline can skip downloading tiles it has already processed.
     """
-    s3     = get_r2_client()
-    bucket = os.environ["R2_BUCKET_NAME"]
-    try:
-        resp     = s3.get_object(Bucket=bucket, Key="manifest.json")
-        manifest = json.loads(resp["Body"].read().decode("utf-8"))
-        return {e["date"] for e in manifest}
-    except Exception:
-        return set()
+    return {e["date"] for e in read_manifest()}
 
 
 # ── MANIFEST UPDATE ───────────────────────────────────────────────────────────
@@ -138,7 +150,8 @@ def update_manifest(composite_date: str, date_label: str, index_names: list):
 
     manifest.append(entry)
     manifest.sort(key=lambda e: e["date"])  # keep chronological order
-    manifest = manifest[-92:]               # rolling 2-year window
+    dropped  = manifest[:-MANIFEST_MAX]     # dates leaving the 2-year window
+    manifest = manifest[-MANIFEST_MAX:]
 
     s3.put_object(
         Bucket=bucket,
@@ -147,6 +160,82 @@ def update_manifest(composite_date: str, date_label: str, index_names: list):
         ContentType="application/json"
     )
     print(f"  Manifest updated: {composite_date} added")
+
+    # Delete the COGs of dates that just left the window, so R2 storage
+    # stays flat instead of growing forever. Only touches files under cogs/.
+    for old in dropped:
+        for key in old.get("indices", {}).values():
+            if key.startswith("cogs/"):
+                s3.delete_object(Bucket=bucket, Key=key)
+                print(f"  Deleted old COG {key}")
+
+
+# ── MAP OVERLAYS ──────────────────────────────────────────────────────────────
+def ensure_overlays():
+    """
+    Makes sure overlays/latest.json and one colored PNG per index exist for
+    the newest date in the manifest. The PNGs are overwritten every time,
+    so R2 always holds exactly one image per index.
+    Skips the work when the overlays already match the newest date.
+    """
+    s3       = get_r2_client()
+    bucket   = os.environ["R2_BUCKET_NAME"]
+    manifest = read_manifest()
+    if not manifest:
+        print("  No manifest yet, skipping overlays")
+        return
+    latest = manifest[-1]
+
+    try:
+        resp    = s3.get_object(Bucket=bucket, Key="overlays/latest.json")
+        current = json.loads(resp["Body"].read().decode("utf-8"))
+    except Exception:
+        current = {}
+    if current.get("date") == latest["date"] and current.get("version") == OVERLAY_VERSION:
+        print(f"  Overlays already up to date for {latest['date']}")
+        return
+
+    print(f"  Rendering overlays for {latest['date']}...")
+    info = {
+        "version":    OVERLAY_VERSION,
+        "date":       latest["date"],
+        "date_label": latest.get("date_label", latest["date"]),
+        "bounds":     None,
+        "indices":    {},
+    }
+    for name, meta in INDEX_META.items():
+        cog_key = latest.get("indices", {}).get(name)
+        if not cog_key:
+            print(f"    [{name.upper()}] no COG for this date, skipping")
+            continue
+        local_cog = OVERLAY_DIR / f"{name}.tif"
+        local_png = OVERLAY_DIR / f"{name}_latest.png"
+        s3.download_file(bucket, cog_key, str(local_cog))
+        bounds = render_overlay(local_cog, local_png, meta)
+        png_key = f"overlays/{name}_latest.png"
+        s3.upload_file(
+            str(local_png), bucket, png_key,
+            ExtraArgs={"ContentType": "image/png", "CacheControl": "public, max-age=3600"}
+        )
+        size_kb = local_png.stat().st_size / 1024
+        print(f"    [{name.upper()}] {png_key} ({size_kb:.0f} KB)")
+        info["bounds"] = bounds
+        info["indices"][name] = {
+            "key":     png_key,
+            "label":   meta["label"],
+            "vis_min": meta["vis_min"],
+            "vis_max": meta["vis_max"],
+            "palette": meta["palette"],
+        }
+
+    s3.put_object(
+        Bucket=bucket,
+        Key="overlays/latest.json",
+        Body=json.dumps(info, indent=2).encode("utf-8"),
+        ContentType="application/json",
+        CacheControl="no-cache",
+    )
+    print("  overlays/latest.json updated")
 
 
 # ── PROCESS ONE DATE ──────────────────────────────────────────────────────────
@@ -201,6 +290,17 @@ def run():
     print("  Spectral Glimpse -- VIIRS Pipeline")
     print("=" * 55 + "\n")
 
+    process_new_data()
+
+    print("\nStep 8: Map overlays...")
+    ensure_overlays()
+
+    print("\n" + "=" * 55)
+    print("  Pipeline complete!")
+    print("=" * 55)
+
+
+def process_new_data():
     print("Step 1: Authenticating...")
     authenticate()
     print("  Authenticated\n")
@@ -209,7 +309,7 @@ def run():
     days_back = int(os.environ.get("DAYS_BACK", "40"))
     granules  = search_tiles(days_back=days_back)
     if not granules:
-        print("  No granules found. Exiting.")
+        print("  No granules found.")
         return
 
     # Skip any date that is already in the manifest
@@ -227,7 +327,7 @@ def run():
     skipped = len(granules) - len(new_granules)
     print(f"  {skipped} tile(s) skipped (date already processed), {len(new_granules)} new")
     if not new_granules:
-        print("  Nothing new to process. Exiting.")
+        print("  Nothing new to process.")
         return
     granules = new_granules
 
@@ -245,10 +345,6 @@ def run():
     print("\nSteps 5-7: Processing each acquisition date...")
     for composite_date in sorted(date_groups.keys()):
         process_date(composite_date, date_groups[composite_date], ca_geom)
-
-    print("\n" + "=" * 55)
-    print("  Pipeline complete!")
-    print("=" * 55)
 
 
 if __name__ == "__main__":

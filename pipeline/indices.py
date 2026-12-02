@@ -16,8 +16,12 @@ def compute_indices(bands: dict) -> dict:
     Indices:
         NDVI  - vegetation greenness
         EVI2  - enhanced vegetation, less atmosphere sensitivity
-        NBR   - burn ratio, single date risk indicator
         NDMI  - vegetation moisture content
+
+    Why no NBR: NBR needs a SWIR2 band (~2.2 um). VIIRS 500m only has
+    I1-I3, and I3 (1.61 um) is SWIR1, so "NBR" here was mathematically
+    identical to NDMI. It was removed in Dec 2026 rather than shown twice
+    under two different names.
         NDSI  - snow and ice
         BSI   - bare soil / post-fire ground exposure
     """
@@ -40,7 +44,6 @@ def compute_indices(bands: dict) -> dict:
     return {
         "ndvi": nd(n, r),
         "evi2": safe(evi2),
-        "nbr":  nd(n, s),
         "ndmi": nd(n, s),
         "ndsi": nd(r, s),
         "bsi":  safe(bsi),
@@ -52,7 +55,7 @@ def compute_indices(bands: dict) -> dict:
 INDEX_META = {
     "ndvi": {
         "label": "NDVI",
-        "description": "Vegetation greenness — higher values indicate healthier, denser vegetation.",
+        "description": "Vegetation greenness. Higher values indicate healthier, denser vegetation.",
         "vis_min": 0.0,
         "vis_max": 0.9,
         "palette": ["FFFFFF","CE7E45","DF923D","F1B555","FCD163",
@@ -62,23 +65,15 @@ INDEX_META = {
     },
     "evi2": {
         "label": "EVI2",
-        "description": "Enhanced Vegetation Index — similar to NDVI but less sensitive to atmospheric noise.",
+        "description": "Enhanced Vegetation Index. Similar to NDVI but less sensitive to atmospheric noise.",
         "vis_min": -0.1,
         "vis_max": 0.7,
         "palette": ["FFFFFF","f5f5b0","c8e370","8dc653","4da832","1a7a1a","004d00"],
         "units": "index [-1 to 1]"
     },
-    "nbr": {
-        "label": "NBR",
-        "description": "Normalized Burn Ratio — indicates burn severity. NOTE: single-date only, not delta-NBR. Use as a risk indicator, not a definitive burn map.",
-        "vis_min": -1.0,
-        "vis_max": 1.0,
-        "palette": ["7a0000","e60000","ff8c00","ffd700","ffffcc","aec57b","006400"],
-        "units": "index [-1 to 1]"
-    },
     "ndmi": {
         "label": "NDMI",
-        "description": "Normalized Difference Moisture Index — measures canopy water content. Higher values indicate wetter vegetation.",
+        "description": "Normalized Difference Moisture Index. Measures canopy water content. Higher values indicate wetter vegetation.",
         "vis_min": -0.3,
         "vis_max": 0.5,
         "palette": ["8c510a","d8b365","f6e8c3","f5f5f5","c7eae5","5ab4ac","01665e"],
@@ -86,7 +81,7 @@ INDEX_META = {
     },
     "ndsi": {
         "label": "NDSI",
-        "description": "Normalized Difference Snow Index — detects snow and ice. Values above 0.4 generally indicate snow cover.",
+        "description": "Normalized Difference Snow Index. Detects snow and ice. Values above 0.4 generally indicate snow cover.",
         "vis_min": -0.5,
         "vis_max": 0.8,
         "palette": ["1a1a1a","4d4d4d","999999","cccccc","ffffff"],
@@ -94,7 +89,7 @@ INDEX_META = {
     },
     "bsi": {
         "label": "BSI",
-        "description": "Bare Soil Index — indicates exposed soil or urban surfaces. Rises sharply after fire removes vegetation cover.",
+        "description": "Bare Soil Index. Indicates exposed soil or urban surfaces. Rises sharply after fire removes vegetation cover.",
         "vis_min": -0.5,
         "vis_max": 0.3,
         "palette": ["1a9641","a6d96a","ffffbf","fdae61","d7191c"],

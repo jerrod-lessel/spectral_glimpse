@@ -123,4 +123,4 @@ def mosaic_and_clip(
     return final_cogs
 
 
-INDEX_NAMES = ["ndvi", "evi2", "nbr", "ndmi", "ndsi", "bsi"]
+INDEX_NAMES = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"]

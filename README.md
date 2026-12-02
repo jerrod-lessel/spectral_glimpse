@@ -3,16 +3,16 @@
 
 A lightweight remote sensing platform that delivers on-demand spectral
 index values for any point in California. Click anywhere on the map,
-get instant insights about vegetation health, fire risk, moisture
-conditions, snow cover, and bare soil exposure — powered by NASA VIIRS
+get instant insights about vegetation health, moisture
+conditions, snow cover, and bare soil exposure, powered by NASA VIIRS
 satellite data updated every 8 days.
 
 ---
 
 ## What It Does
 
-Spectral Glimpse pulls NASA VIIRS VNP09H1 8-day surface reflectance
-composites, computes six spectral indices across California, and serves
+Spectral Glimpse pulls NASA VIIRS 8-day surface reflectance
+composites, computes five spectral indices across California, and serves
 them as Cloud-Optimized GeoTIFFs. A point-click interface lets users
 sample any location and get plain-English interpretations of what the
 satellite is seeing.
@@ -20,28 +20,27 @@ satellite is seeing.
 | Index | What it measures |
 |---|---|
 | NDVI  | Vegetation greenness |
-| EVI2  | Enhanced vegetation — less atmosphere sensitivity than NDVI |
-| NBR   | Burn ratio — single-date fire risk indicator |
+| EVI2  | Enhanced vegetation, less atmosphere sensitivity than NDVI |
 | NDMI  | Vegetation moisture content |
-| NDSI  | Snow and ice — useful for Sierra Nevada snowpack |
-| BSI   | Bare soil exposure — elevated after fire or disturbance |
+| NDSI  | Snow and ice, useful for Sierra Nevada snowpack |
+| BSI   | Bare soil exposure, elevated after fire or disturbance |
 
 ---
 
 ## Architecture
-NASA Earthdata (VIIRS VNP09H1)
+NASA Earthdata (VIIRS VJ109H1, NOAA-20)
 ↓
 Cloud Run Pipeline Job (runs every 8 days)
 
 Downloads HDF5 tiles for California
-Computes 6 spectral indices
+Computes 5 spectral indices
 Mosaics + clips to state boundary
 Writes Cloud-Optimized GeoTIFFs
 ↓
 Cloudflare R2 (COG storage, near-zero egress cost)
 ↓
 Cloud Run API (/sample?lat=&lon=)
-HTTP range requests — reads single pixels from COGs
+HTTP range requests, reads single pixels from COGs
 Returns index values + plain-English interpretations
 ↓
 Cloudflare Pages (frontend)
@@ -51,7 +50,7 @@ Click → API call → sidebar with values + insights
 
 ## Tech Stack
 
-- **Data:** NASA VIIRS VNP09H1 v002 via earthaccess
+- **Data:** NASA VIIRS VJ109H1 v002 (NOAA-20) via earthaccess; VNP09H1 (Suomi NPP) before Nov 2026
 - **Processing:** Python, rasterio, rio-cogeo, numpy, geopandas
 - **Storage:** Cloudflare R2 (Cloud-Optimized GeoTIFF)
 - **API:** Flask + gunicorn on Cloud Run
@@ -97,12 +96,19 @@ Never hardcoded. Set these in Cloud Run and Cloudflare:
 
 ## Data Notes
 
-- **Product:** VIIRS VNP09H1 v002 — 8-day best-pixel composite, 500m resolution
-- **Update cadence:** Every 8 days, automated via Cloud Scheduler
+- **Product:** VIIRS 8-day best-pixel surface reflectance composite, 500m resolution
+- **Satellite handoff:** Suomi NPP (VNP09H1) through the Nov 1, 2026 composite.
+  NASA stopped delivering Suomi NPP data on Nov 2, 2026, so the pipeline now
+  pulls the same product from NOAA-20 (VJ109H1). Same instrument design, same
+  bands, same file format. Expect small sensor-to-sensor differences across the handoff.
+- **Update cadence:** Every 8 days, automated via Cloud Scheduler. NASA publishes
+  each composite roughly two weeks after its start date, so the newest data is
+  usually 2 to 3 weeks old.
 - **Coverage:** California statewide
-- **Archive:** Rolling 3-month window
-- **NBR note:** Single-date NBR is a risk indicator only.
-  True burn severity mapping requires pre/post delta-NBR.
+- **Archive:** Rolling 2-year window (92 composites)
+- **Why no NBR:** NBR needs a SWIR2 band (~2.2 um). VIIRS 500m bands stop at
+  SWIR1 (I3, 1.61 um), so a VIIRS "NBR" is the same math as NDMI. It was removed
+  in Dec 2026 instead of showing one number under two names.
 
 ---
 

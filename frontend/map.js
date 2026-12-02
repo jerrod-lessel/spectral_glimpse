@@ -1,5 +1,5 @@
 /* ============================================================
-   Spectral Glimpse — map.js
+   Spectral Glimpse: map.js
    VERSION: 2026-05-17.a
 
    Changes:
@@ -32,14 +32,6 @@ const INDEX_CONFIG = {
     what: "A refinement of NDVI that reduces atmospheric interference and soil background effects. More reliable than NDVI in dense canopy or hazy conditions, both common in California's Central Valley and coastal fog zones.",
     equation: "2.5 x (NIR - Red) / (NIR + 2.4 x Red + 1)",
     trend_context: "EVI2 trends often track seasonal agricultural cycles in the Central Valley. A divergence between EVI2 and NDVI can suggest changing atmospheric conditions or shifts in canopy density."
-  },
-  nbr: {
-    label: "NBR",
-    color: "#fbbf24",
-    min: -1.0, max: 1.0,
-    what: "Sensitive to the charred carbon and exposed soil that fire leaves behind. Unburned vegetation has high NIR and low SWIR reflectance. Fire flips that relationship, dropping NIR and raising SWIR dramatically.",
-    equation: "(NIR - SWIR) / (NIR + SWIR)",
-    trend_context: "A sudden NBR drop followed by gradual recovery is the classic post-fire signal. Note: this is single-date NBR while true burn severity mapping requires pre/post delta-NBR (dNBR). Use this as a risk indicator, not a definitive burn map."
   },
   ndmi: {
     label: "NDMI",
@@ -74,7 +66,6 @@ const MOCK_DATA = {
   indices: {
     ndvi: { label:"NDVI", value:0.42, interpretation:"Moderate vegetation - grassland or dry shrubland typical of coastal foothills." },
     evi2: { label:"EVI2", value:0.31, interpretation:"Sparse to moderate vegetation cover with reduced atmosphere sensitivity." },
-    nbr:  { label:"NBR",  value:0.38, interpretation:"Healthy unburned vegetation. Low single-date burn risk indicator." },
     ndmi: { label:"NDMI", value:0.12, interpretation:"Moderate moisture - vegetation mildly stressed, typical of late dry season." },
     ndsi: { label:"NDSI", value:-0.18,interpretation:"No snow or ice detected at this elevation and location." },
     bsi:  { label:"BSI",  value:0.08, interpretation:"Mixed vegetation and bare soil - moderate ground exposure." },
@@ -82,7 +73,6 @@ const MOCK_DATA = {
   history: {
     ndvi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.42 + (Math.sin(i/8)*0.15) + (Math.random()*0.06-0.03) })),
     evi2: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.31 + (Math.sin(i/8)*0.10) + (Math.random()*0.05-0.025) })),
-    nbr:  Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.38 + (Math.sin(i/10)*0.20) + (Math.random()*0.06-0.03) })),
     ndmi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.12 + (Math.sin(i/8)*0.12) + (Math.random()*0.04-0.02) })),
     ndsi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: -0.18 + (Math.sin(i/12)*0.08) + (Math.random()*0.03-0.015) })),
     bsi:  Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.08 + (Math.sin(i/9)*0.08) + (Math.random()*0.04-0.02) })),
@@ -309,11 +299,10 @@ document.getElementById("export-pdf-btn")?.addEventListener("click", function ()
     return;
   }
 
-  const INDEX_ORDER = ["ndvi", "evi2", "nbr", "ndmi", "ndsi", "bsi"];
+  const INDEX_ORDER = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"];
   const FULL_NAMES = {
     ndvi: "Normalized Difference Vegetation Index",
     evi2: "Enhanced Vegetation Index 2",
-    nbr:  "Normalized Burn Ratio",
     ndmi: "Normalized Difference Moisture Index",
     ndsi: "Normalized Difference Snow Index",
     bsi:  "Bare Soil Index",
@@ -718,7 +707,7 @@ function buildCards(data) {
   ];
   const randomMsg = loadMessages[Math.floor(Math.random() * loadMessages.length)];
 
-  const INDEX_ORDER = ["ndvi", "evi2", "nbr", "ndmi", "ndsi", "bsi"];
+  const INDEX_ORDER = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"];
   INDEX_ORDER.forEach((key, i) => {
     const idx = data.indices[key];
     if (!idx) return;
@@ -815,7 +804,6 @@ function openModal(key, data) {
   const FULL_NAMES = {
     ndvi: "Normalized Difference Vegetation Index",
     evi2: "Enhanced Vegetation Index 2",
-    nbr:  "Normalized Burn Ratio",
     ndmi: "Normalized Difference Moisture Index",
     ndsi: "Normalized Difference Snow Index",
     bsi:  "Bare Soil Index",

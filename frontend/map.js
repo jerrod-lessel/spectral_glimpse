@@ -1,929 +1,615 @@
 /* ============================================================
    Spectral Glimpse: map.js
-   VERSION: 2026-05-17.a
+   VERSION: 2026-12-02.a
 
-   Changes:
-   - Zoom/home controls now use HTML buttons (matching Remnant Biome)
-   - Basemap selector uses HTML dropdown (matching Remnant Biome)
-   - Legal disclaimer toggle added
-   - L.control.zoom, L.control.layers, L.control.scale removed
+   - The newest composite is painted across California as a map layer
+     (colored PNGs the pipeline writes, served through the API's /overlays).
+   - One index at a time: the switcher changes the map layer, legend,
+     point readout and trend chart together.
+   - Clicking a point samples all five indices (/sample), then loads the
+     two-year history (/history), which is slow, so it shows progress.
 ============================================================ */
 
 // ── CONFIG ────────────────────────────────────────────────────
-const API_BASE = "https://spectral-glimpse-api-1087489116508.us-west1.run.app";
-
 const API_URL = window.location.hostname === "localhost"
   ? "http://localhost:8080"
-  : API_BASE;
+  : "https://spectral-glimpse-api-1087489116508.us-west1.run.app";
 
-const INDEX_CONFIG = {
-  ndvi: {
-    label: "NDVI",
-    color: "#4ade80",
-    min: 0.0, max: 0.9,
-    what: "Compares how much red light plants absorb versus how much near-infrared they reflect. Healthy vegetation absorbs red for photosynthesis and strongly reflects NIR, the bigger that gap, the greener and healthier the canopy.",
-    equation: "(NIR - Red) / (NIR + Red)",
-    trend_context: "A declining NDVI trend can signal drought stress, seasonal senescence, post-fire recovery lag, or land cover change. A rising trend often reflects rainfall response, crop growth, or vegetation recovery after disturbance."
-  },
-  evi2: {
-    label: "EVI2",
-    color: "#86efac",
-    min: -0.1, max: 0.7,
-    what: "A refinement of NDVI that reduces atmospheric interference and soil background effects. More reliable than NDVI in dense canopy or hazy conditions, both common in California's Central Valley and coastal fog zones.",
-    equation: "2.5 x (NIR - Red) / (NIR + 2.4 x Red + 1)",
-    trend_context: "EVI2 trends often track seasonal agricultural cycles in the Central Valley. A divergence between EVI2 and NDVI can suggest changing atmospheric conditions or shifts in canopy density."
-  },
-  ndmi: {
-    label: "NDMI",
-    color: "#38bdf8",
-    min: -0.3, max: 0.5,
-    what: "Tracks liquid water held in vegetation canopy. SWIR wavelengths are absorbed by water, so when vegetation dries out, SWIR reflectance rises and NDMI drops. A reliable early indicator of drought stress and elevated fire weather risk.",
-    equation: "(NIR - SWIR) / (NIR + SWIR)",
-    trend_context: "NDMI typically drops through California's dry season (June-October) and recovers after winter rains. A trend that fails to recover after the wet season can signal multi-year drought stress accumulating in the landscape."
-  },
-  ndsi: {
-    label: "NDSI",
-    color: "#cbd5e1",
-    min: -0.5, max: 0.8,
-    what: "Snow and ice strongly absorb SWIR wavelengths while reflecting visible light, making the contrast between visible and SWIR a reliable snow detector. Values above 0.4 generally indicate snow-covered ground.",
-    equation: "(Red - SWIR) / (Red + SWIR)",
-    trend_context: "Sierra Nevada snowpack is California's largest freshwater reservoir. Declining NDSI in winter months or earlier spring melt timing are important climate signals. Note: the standard NDSI uses a Green band rather than Red; VIIRS VNP09H1 lacks a green I-band so Red is used as a substitute.",
-  },
-  bsi: {
-    label: "BSI",
-    color: "#fb923c",
-    min: -0.5, max: 0.3,
-    what: "Combines SWIR, Red, and NIR to isolate bare mineral soil from vegetated surfaces. Bare soil has high SWIR and Red reflectance but low NIR, the inverse of healthy vegetation. Rises sharply after fire removes ground cover.",
-    equation: "((SWIR + Red) - NIR) / ((SWIR + Red) + NIR)",
-    trend_context: "A rising BSI trend after a stable period can indicate post-fire soil exposure, drought-driven vegetation loss, or agricultural harvest cycles. Elevated BSI increases erosion and runoff risk, particularly on steep terrain."
-  },
-};
+const ORDER = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"];
 
-const MOCK_MODE = false;
-
-const MOCK_DATA = {
-  composite_date: "Mar 30 2026",
-  indices: {
-    ndvi: { label:"NDVI", value:0.42, interpretation:"Moderate vegetation - grassland or dry shrubland typical of coastal foothills." },
-    evi2: { label:"EVI2", value:0.31, interpretation:"Sparse to moderate vegetation cover with reduced atmosphere sensitivity." },
-    ndmi: { label:"NDMI", value:0.12, interpretation:"Moderate moisture - vegetation mildly stressed, typical of late dry season." },
-    ndsi: { label:"NDSI", value:-0.18,interpretation:"No snow or ice detected at this elevation and location." },
-    bsi:  { label:"BSI",  value:0.08, interpretation:"Mixed vegetation and bare soil - moderate ground exposure." },
+// Text, stretch and palette per index. The palette and stretch match the
+// pipeline's INDEX_META, so the legend matches the map layer.
+const INDEX = {
+  "ndvi": {
+    "label": "NDVI",
+    "color": "#4ade80",
+    "min": 0.0,
+    "max": 0.9,
+    "palette": [
+      "FFFFFF",
+      "CE7E45",
+      "DF923D",
+      "F1B555",
+      "FCD163",
+      "99B718",
+      "74A901",
+      "66A000",
+      "529400",
+      "3E8601",
+      "207401",
+      "056201",
+      "004C00",
+      "023B01",
+      "012E01",
+      "011301"
+    ],
+    "short": "Vegetation greenness. Higher values indicate healthier, denser vegetation.",
+    "what": "Compares how much red light plants absorb versus how much near-infrared they reflect. Healthy vegetation absorbs red for photosynthesis and strongly reflects NIR, the bigger that gap, the greener and healthier the canopy.",
+    "equation": "(NIR - Red) / (NIR + Red)",
+    "trend_context": "A declining NDVI trend can signal drought stress, seasonal senescence, post-fire recovery lag, or land cover change. A rising trend often reflects rainfall response, crop growth, or vegetation recovery after disturbance.",
+    "name": "Normalized Difference Vegetation Index"
   },
-  history: {
-    ndvi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.42 + (Math.sin(i/8)*0.15) + (Math.random()*0.06-0.03) })),
-    evi2: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.31 + (Math.sin(i/8)*0.10) + (Math.random()*0.05-0.025) })),
-    ndmi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.12 + (Math.sin(i/8)*0.12) + (Math.random()*0.04-0.02) })),
-    ndsi: Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: -0.18 + (Math.sin(i/12)*0.08) + (Math.random()*0.03-0.015) })),
-    bsi:  Array.from({length:92},(_,i)=>({ date:`8-day ${i+1}`, value: 0.08 + (Math.sin(i/9)*0.08) + (Math.random()*0.04-0.02) })),
+  "evi2": {
+    "label": "EVI2",
+    "color": "#86efac",
+    "min": -0.1,
+    "max": 0.7,
+    "palette": [
+      "FFFFFF",
+      "f5f5b0",
+      "c8e370",
+      "8dc653",
+      "4da832",
+      "1a7a1a",
+      "004d00"
+    ],
+    "short": "Enhanced Vegetation Index. Similar to NDVI but less sensitive to atmospheric noise.",
+    "what": "A refinement of NDVI that reduces atmospheric interference and soil background effects. More reliable than NDVI in dense canopy or hazy conditions, both common in California's Central Valley and coastal fog zones.",
+    "equation": "2.5 x (NIR - Red) / (NIR + 2.4 x Red + 1)",
+    "trend_context": "EVI2 trends often track seasonal agricultural cycles in the Central Valley. A divergence between EVI2 and NDVI can suggest changing atmospheric conditions or shifts in canopy density.",
+    "name": "Enhanced Vegetation Index 2"
+  },
+  "ndmi": {
+    "label": "NDMI",
+    "color": "#38bdf8",
+    "min": -0.3,
+    "max": 0.5,
+    "palette": [
+      "8c510a",
+      "d8b365",
+      "f6e8c3",
+      "f5f5f5",
+      "c7eae5",
+      "5ab4ac",
+      "01665e"
+    ],
+    "short": "Normalized Difference Moisture Index. Measures canopy water content. Higher values indicate wetter vegetation.",
+    "what": "Tracks liquid water held in vegetation canopy. SWIR wavelengths are absorbed by water, so when vegetation dries out, SWIR reflectance rises and NDMI drops. A reliable early indicator of drought stress and elevated fire weather risk.",
+    "equation": "(NIR - SWIR) / (NIR + SWIR)",
+    "trend_context": "NDMI typically drops through California's dry season (June-October) and recovers after winter rains. A trend that fails to recover after the wet season can signal multi-year drought stress accumulating in the landscape.",
+    "name": "Normalized Difference Moisture Index"
+  },
+  "ndsi": {
+    "label": "NDSI",
+    "color": "#cbd5e1",
+    "min": -0.5,
+    "max": 0.8,
+    "palette": [
+      "1a1a1a",
+      "4d4d4d",
+      "999999",
+      "cccccc",
+      "ffffff"
+    ],
+    "short": "Normalized Difference Snow Index. Detects snow and ice. Values above 0.4 generally indicate snow cover.",
+    "what": "Snow and ice strongly absorb SWIR wavelengths while reflecting visible light, making the contrast between visible and SWIR a reliable snow detector. Values above 0.4 generally indicate snow-covered ground.",
+    "equation": "(Red - SWIR) / (Red + SWIR)",
+    "trend_context": "Sierra Nevada snowpack is California's largest freshwater reservoir. Declining NDSI in winter months or earlier spring melt timing are important climate signals. Note: the standard NDSI uses a Green band rather than Red; VIIRS VNP09H1 lacks a green I-band so Red is used as a substitute.",
+    "name": "Normalized Difference Snow Index"
+  },
+  "bsi": {
+    "label": "BSI",
+    "color": "#fb923c",
+    "min": -0.5,
+    "max": 0.3,
+    "palette": [
+      "1a9641",
+      "a6d96a",
+      "ffffbf",
+      "fdae61",
+      "d7191c"
+    ],
+    "short": "Bare Soil Index. Indicates exposed soil or urban surfaces. Rises sharply after fire removes vegetation cover.",
+    "what": "Combines SWIR, Red, and NIR to isolate bare mineral soil from vegetated surfaces. Bare soil has high SWIR and Red reflectance but low NIR, the inverse of healthy vegetation. Rises sharply after fire removes ground cover.",
+    "equation": "((SWIR + Red) - NIR) / ((SWIR + Red) + NIR)",
+    "trend_context": "A rising BSI trend after a stable period can indicate post-fire soil exposure, drought-driven vegetation loss, or agricultural harvest cycles. Elevated BSI increases erosion and runoff risk, particularly on steep terrain.",
+    "name": "Bare Soil Index"
   }
 };
 
-const CA_BOUNDARY_URL =
-  "https://services.arcgis.com/ue9rwulIoeLEI9bj/arcgis/rest/services/US_StateBoundaries/FeatureServer/0";
+const CA_BBOX = { south: 32.5, north: 42.1, west: -124.5, east: -114.1 };
+const OVERLAY_OPACITY = 0.85;
 
-const BASEMAP_TILES = {
-  "carto-light":    "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?key=cb1_3p6q_1_f0f4790f163e4e1e3f530c01",
-  "carto-dark":     "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=cb1_3p6q_1_f0f4790f163e4e1e3f530c01",
-  "esri-satellite": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  "osm":            "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+// ── STATE ─────────────────────────────────────────────────────
+const state = {
+  index: "ndvi",
+  overlays: null,     // /overlays response
+  overlayStatus: "loading",   // loading | ok | failed
+  overlayLayer: null,
+  point: null,        // { lat, lng, place, sample, history }
+  clickToken: 0,
 };
 
-// ── MAP INIT ──────────────────────────────────────────────────
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({ iconUrl: "", shadowUrl: "", iconRetinaUrl: "" });
-
-let activeBasemap = "carto-light";
-
+// ── MAP ───────────────────────────────────────────────────────
 const map = L.map("map", {
-  center: [37.5, -119.5],
+  center: [37.3, -119.4],
   zoom: 6,
+  minZoom: 5,
+  maxZoom: 13,
   zoomControl: false,
   attributionControl: true,
 });
+map.attributionControl.setPrefix(false);
 
-L.tileLayer(BASEMAP_TILES["carto-light"], {
-  attribution: "© Carto © OpenStreetMap contributors",
-  maxZoom: 19,
+// Place names sit above the data layer, so they stay readable.
+map.createPane("labels");
+map.getPane("labels").style.zIndex = 450;
+map.getPane("labels").style.pointerEvents = "none";
+
+// Esri's dark canvas with hillshade, the same basemap as Scar Threshold.
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 16, attribution: 'Basemap &copy; <a href="https://www.esri.com/">Esri</a> · Data NASA VIIRS',
+}).addTo(map);
+L.tileLayer(ESRI + "Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 16, opacity: 0.4,
+}).addTo(map);
+L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 16, pane: "labels",
 }).addTo(map);
 
-L.control.scale({ imperial: true, position: "bottomleft" }).addTo(map);
+L.control.scale({ position: "bottomleft", maxWidth: 110 }).addTo(map);
 
-// ── CALIFORNIA FOCUS MASK ─────────────────────────────────────
-function addCaliforniaFocusMask() {
+// Frame California beside the panel on wide screens.
+function frameCalifornia() {
+  const wide = window.innerWidth > 720;
+  map.fitBounds(
+    [[CA_BBOX.south, CA_BBOX.west], [CA_BBOX.north, CA_BBOX.east]],
+    wide ? { paddingTopLeft: [390, 90], paddingBottomRight: [40, 30] }
+         : { paddingTopLeft: [10, 70], paddingBottomRight: [10, Math.round(window.innerHeight * 0.4)] }
+  );
+}
+frameCalifornia();
+
+document.getElementById("zoomIn").addEventListener("click", () => map.zoomIn());
+document.getElementById("zoomOut").addEventListener("click", () => map.zoomOut());
+
+// ── ELEMENTS ──────────────────────────────────────────────────
+const $ = (id) => document.getElementById(id);
+
+// ── OVERLAYS ──────────────────────────────────────────────────
+async function loadOverlays() {
   try {
-    const maskPane = map.createPane("caMaskPane");
-    maskPane.style.zIndex = 260;
-    maskPane.style.pointerEvents = "none";
+    const resp = await fetchWithTimeout(`${API_URL}/overlays`, 30000);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    state.overlays = await resp.json();
+    state.overlayStatus = "ok";
+    drawOverlay();
+  } catch (err) {
+    console.warn("Overlay load failed:", err);
+    state.overlays = null;
+    state.overlayStatus = "failed";
+  }
+  updateIndexPanel();
+}
 
-    const worldRing = [[-90,-180],[-90,180],[90,180],[90,-180],[-90,-180]];
-    const statesLayer = L.esri.featureLayer({ url: CA_BOUNDARY_URL });
-
-    statesLayer.query().where("NAME = 'California'").returnGeometry(true).run((err, fc) => {
-      if (err || !fc?.features?.length) return;
-      const caGeom = fc.features[0].geometry;
-      if (!caGeom) return;
-
-      const toLatLngRing = (ring) => ring.map(([lng, lat]) => [lat, lng]);
-      const holes = [];
-
-      if (caGeom.type === "Polygon") {
-        caGeom.coordinates.forEach((ring) => holes.push(toLatLngRing(ring)));
-      } else if (caGeom.type === "MultiPolygon") {
-        caGeom.coordinates.forEach((poly) => poly.forEach((ring) => holes.push(toLatLngRing(ring))));
-      }
-
-      L.polygon([worldRing, ...holes], {
-        pane: "caMaskPane",
-        stroke: false,
-        fill: true,
-        fillColor: "#000",
-        fillOpacity: 0.45,
-        interactive: false,
-      }).addTo(map);
-    });
-  } catch (e) {
-    console.warn("CA mask: failed to initialize:", e);
+function drawOverlay() {
+  const info = state.overlays;
+  const entry = info?.indices?.[state.index];
+  if (!info || !entry || !info.bounds) return;
+  if (state.overlayLayer) {
+    state.overlayLayer.setUrl(entry.url);
+  } else {
+    state.overlayLayer = L.imageOverlay(entry.url, info.bounds, {
+      opacity: OVERLAY_OPACITY,
+      interactive: false,
+      alt: `${INDEX[state.index].label} across California`,
+    }).addTo(map);
   }
 }
 
-addCaliforniaFocusMask();
-
-// ── ZOOM + HOME CONTROLS (HTML buttons, matching Remnant Biome) ───
-document.getElementById("zoom-in").addEventListener("click",  () => map.zoomIn());
-document.getElementById("zoom-out").addEventListener("click", () => map.zoomOut());
-document.getElementById("home-btn").addEventListener("click", () =>
-  map.setView([37.5, -119.5], 6)
-);
-
-// ── BASEMAP TOGGLE ────────────────────────────────────────────
-document.getElementById("basemap-toggle").addEventListener("click", (e) => {
-  e.stopPropagation();
-  document.getElementById("basemap-dropdown").classList.toggle("hidden");
+// ── INDEX SWITCHER ────────────────────────────────────────────
+document.querySelectorAll("#indexButtons button").forEach((btn) => {
+  btn.addEventListener("click", () => setIndex(btn.dataset.index));
 });
 
-document.querySelectorAll(".basemap-opt").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".basemap-opt").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    activeBasemap = btn.dataset.basemap;
-    // Remove existing tile layer and add new one
-    map.eachLayer(layer => {
-      if (layer instanceof L.TileLayer) map.removeLayer(layer);
-    });
-    L.tileLayer(BASEMAP_TILES[activeBasemap], {
-      attribution: "© Carto © OpenStreetMap contributors",
-      maxZoom: 19,
-    }).addTo(map);
-    document.getElementById("basemap-dropdown").classList.add("hidden");
+function setIndex(key) {
+  if (!INDEX[key]) return;
+  state.index = key;
+  document.querySelectorAll("#indexButtons button").forEach((b) => {
+    const on = b.dataset.index === key;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-checked", on ? "true" : "false");
+  });
+  drawOverlay();
+  updateIndexPanel();
+  renderReadout();
+}
+
+function updateIndexPanel() {
+  const cfg = INDEX[state.index];
+  const date = state.overlays?.date_label;
+  $("indexMeta").textContent = date
+    ? `${cfg.short} 8-day composite starting ${prettyDate(date)}. NOAA-20 VIIRS, 500 m.`
+    : state.overlayStatus === "failed"
+      ? `${cfg.short} The map layer could not load right now, but clicking a point still works.`
+      : `${cfg.short} Loading the latest satellite layer...`;
+
+  $("legendBar").style.background = `linear-gradient(to right, ${cfg.palette.map((c) => "#" + c).join(", ")})`;
+  $("legendMin").textContent = fmt(cfg.min, 1);
+  $("legendMid").textContent = fmt((cfg.min + cfg.max) / 2, 2);
+  $("legendMax").textContent = fmt(cfg.max, 1);
+
+  $("indexAboutTitle").textContent = `About ${cfg.label}`;
+  $("indexWhat").textContent = cfg.what;
+  $("indexEquation").textContent = `${cfg.label} = ${cfg.equation}`;
+  $("indexTrend").textContent = cfg.trend_context;
+}
+
+// ── CLICK TO SAMPLE ───────────────────────────────────────────
+const ringIcon = L.divIcon({ className: "", html: '<div class="click-ring"></div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+let marker = null;
+
+map.on("click", async (e) => {
+  const { lat, lng } = e.latlng;
+  if (lat < CA_BBOX.south || lat > CA_BBOX.north || lng < CA_BBOX.west || lng > CA_BBOX.east) return;
+
+  const token = ++state.clickToken;
+  if (marker) map.removeLayer(marker);
+  marker = L.marker(e.latlng, { icon: ringIcon, keyboard: false, interactive: false }).addTo(map);
+  openPanelOnPhone();
+
+  state.point = { lat, lng, place: null, sample: null, history: null };
+  showReadoutState("loading");
+  $("coords").textContent = formatCoords(lat, lng);
+  $("place").textContent = "";
+
+  const [place, sample] = await Promise.all([reverseGeocode(lat, lng), fetchSample(lat, lng)]);
+  if (token !== state.clickToken) return;          // a newer click won
+
+  state.point.place = place;
+  $("place").textContent = place;
+  if (!sample) {
+    showReadoutState("error", "Could not sample this spot. It may be offshore or outside California, or the server is waking up. Try again in a moment.");
+    return;
+  }
+  state.point.sample = sample;
+  showReadoutState("value");
+  renderReadout();
+
+  startHistoryWait();
+  const history = await fetchHistory(lat, lng);
+  if (token !== state.clickToken) return;
+  stopHistoryWait(!!history);
+  state.point.history = history;
+  renderReadout();
+});
+
+function showReadoutState(mode, message) {
+  $("readoutEmpty").classList.add("hidden");
+  $("readoutBody").classList.remove("hidden");
+  $("readoutLoading").classList.toggle("hidden", mode !== "loading");
+  $("readoutError").classList.toggle("hidden", mode !== "error");
+  $("readoutValue").classList.toggle("hidden", mode !== "value");
+  if (mode === "error") $("readoutError").textContent = message;
+}
+
+// ── READOUT ───────────────────────────────────────────────────
+let trendChart = null;
+
+function renderReadout() {
+  const p = state.point;
+  if (!p || !p.sample) return;
+  const key = state.index;
+  const cfg = INDEX[key];
+  const idx = p.sample.indices?.[key];
+  const value = idx?.value;
+
+  $("bigValue").textContent = value == null ? "No data" : value.toFixed(2);
+  $("bigLabel").textContent = value == null ? "" : cfg.label;
+  $("interp").textContent = idx?.interpretation || "No reading for this composite here, often cloud or water.";
+
+  const hist = p.history?.[key] || [];
+  const values = hist.map((h) => h.value);
+  const s = summarize(values, cfg);
+  $("statAvg").textContent = s.avg;
+  $("statHi").textContent = s.hi;
+  $("statLo").textContent = s.lo;
+  $("statTrend").textContent = p.history ? s.trend : "-";
+  $("trendStart").textContent = hist.length ? shortDate(hist[0].date) : "";
+  $("trendEnd").textContent = hist.length ? shortDate(hist[hist.length - 1].date) : "";
+
+  if (trendChart) { trendChart.destroy(); trendChart = null; }
+  if (hist.length) {
+    trendChart = lineChart($("trendChart"), hist, cfg, true);
+  }
+
+  $("pdfBtn").disabled = !p.history;
+  $("pdfBtn").title = p.history ? "Download a PDF report for this point" : "Available once the 2-year history loads";
+}
+
+// History takes a while (two years of pixels), so show honest progress.
+const WAIT_LINES = [
+  "Pulling two years of satellite data",
+  "Reading about 90 composites, one pixel at a time",
+  "Free data takes a moment",
+  "Still faster than waiting for the next overpass",
+];
+let waitTimer = null;
+
+function startHistoryWait() {
+  let pct = 0;
+  $("trendWait").classList.remove("hidden");
+  $("trendWaitMsg").textContent = WAIT_LINES[Math.floor(Math.random() * WAIT_LINES.length)];
+  $("trendBar").style.width = "0%";
+  clearInterval(waitTimer);
+  waitTimer = setInterval(() => {
+    pct = Math.min(90, pct + Math.max(0.5, (90 - pct) * 0.08));
+    $("trendBar").style.width = `${pct.toFixed(1)}%`;
+  }, 1000);
+}
+
+function stopHistoryWait(ok) {
+  clearInterval(waitTimer);
+  if (ok) {
+    $("trendWait").classList.add("hidden");
+  } else {
+    $("trendWaitMsg").textContent = "History timed out. Click the point again to retry.";
+  }
+}
+
+// ── ALL FIVE INDICES ──────────────────────────────────────────
+const allCharts = [];
+
+$("allBtn").addEventListener("click", openAll);
+$("allClose").addEventListener("click", closeAll);
+$("allModal").addEventListener("click", (e) => { if (e.target.id === "allModal") closeAll(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("allModal").classList.contains("hidden")) closeAll(); });
+
+function openAll() {
+  const p = state.point;
+  if (!p?.sample) return;
+  $("allMeta").textContent = `${p.place || "This point"} · ${formatCoords(p.lat, p.lng)} · composite starting ${prettyDate(p.sample.composite_date || "")}`;
+  const rows = $("allRows");
+  rows.replaceChildren();
+  allCharts.splice(0).forEach((c) => c.destroy());
+
+  ORDER.forEach((key) => {
+    const cfg = INDEX[key];
+    const idx = p.sample.indices?.[key];
+    const row = document.createElement("button");
+    row.className = "all-row";
+    row.setAttribute("aria-label", `Show ${cfg.label} on the map`);
+
+    const k = document.createElement("span"); k.className = "k"; k.textContent = cfg.label;
+    const v = document.createElement("span"); v.className = "v"; v.textContent = idx?.value == null ? "-" : idx.value.toFixed(2);
+    const t = document.createElement("span"); t.className = "t"; t.textContent = idx?.interpretation || "No data";
+    row.append(k, v, t);
+
+    const hist = p.history?.[key] || [];
+    if (hist.length) {
+      const box = document.createElement("span");
+      box.className = "spark";
+      const c = document.createElement("canvas");
+      box.append(c);
+      row.append(box);
+      allCharts.push(lineChart(c, hist, cfg, false));
+    }
+    row.addEventListener("click", () => { setIndex(key); closeAll(); });
+    rows.append(row);
+  });
+
+  $("allModal").classList.remove("hidden");
+  $("allClose").focus();
+}
+
+function closeAll() {
+  $("allModal").classList.add("hidden");
+  $("allBtn").focus();
+}
+
+// ── PDF REPORT ────────────────────────────────────────────────
+$("pdfBtn").addEventListener("click", () => {
+  const p = state.point;
+  if (!p?.sample || !p.history) return;
+  const btn = $("pdfBtn");
+  btn.disabled = true;
+  btn.textContent = "Building PDF...";
+
+  const el = document.createElement("div");
+  el.style.cssText = "font-family:Georgia,serif;color:#111;background:#fff;padding:24px;max-width:680px;";
+  const head = document.createElement("div");
+  head.innerHTML = `
+    <h1 style="margin:0 0 4px;font-size:20px;font-weight:400;">Spectral Glimpse: point report</h1>
+    <p style="margin:0;font:12px monospace;color:#444;"></p>
+    <p style="margin:2px 0 0;font:11px monospace;color:#666;"></p>
+    <p style="margin:2px 0 14px;font:11px monospace;color:#666;"></p>
+    <hr style="border:none;border-top:1px solid #ccc;margin:0 0 14px;">`;
+  const ps = head.querySelectorAll("p");
+  ps[0].textContent = p.place || "California";
+  ps[1].textContent = formatCoords(p.lat, p.lng);
+  ps[2].textContent = `Composite starting ${prettyDate(p.sample.composite_date || "")} · generated ${new Date().toLocaleString()}`;
+  el.append(head);
+
+  ORDER.forEach((key) => {
+    const cfg = INDEX[key];
+    const idx = p.sample.indices?.[key];
+    const s = summarize((p.history[key] || []).map((h) => h.value), cfg);
+    const sec = document.createElement("div");
+    sec.style.cssText = "margin-bottom:14px;padding:12px;border:1px solid #ddd;page-break-inside:avoid;";
+    sec.innerHTML = `
+      <div style="font:600 11px monospace;color:#555;"></div>
+      <div style="font-size:15px;margin:2px 0 8px;"></div>
+      <div style="font:12px monospace;margin-bottom:6px;"></div>
+      <p style="font-size:11px;margin:0 0 6px;font-style:italic;"></p>
+      <p style="font-size:11px;margin:0 0 4px;color:#333;line-height:1.5;"></p>
+      <p style="font:10px monospace;margin:0;color:#555;"></p>`;
+    const [a, b, c, d, e2, f] = sec.children;
+    a.textContent = cfg.label;
+    b.textContent = cfg.name;
+    c.textContent = `Current ${idx?.value == null ? "N/A" : idx.value.toFixed(3)} · 2-yr avg ${s.avg} · low ${s.lo} · high ${s.hi} · ${s.trend}`;
+    d.textContent = idx?.interpretation || "";
+    e2.textContent = cfg.what;
+    f.textContent = `${cfg.label} = ${cfg.equation}`;
+    el.append(sec);
+  });
+
+  const foot = document.createElement("p");
+  foot.style.cssText = "font:10px monospace;color:#777;margin-top:10px;";
+  foot.textContent = "NASA VIIRS 8-day surface reflectance, 500 m. Portfolio project by Lessel Geospatial Labs, not for professional decisions.";
+  el.append(foot);
+
+  html2pdf().set({
+    margin: [10, 10, 10, 10],
+    filename: `spectral-glimpse-${p.lat.toFixed(3)}_${p.lng.toFixed(3)}.pdf`,
+    image: { type: "jpeg", quality: 0.92 },
+    html2canvas: { scale: 2, backgroundColor: "#ffffff" },
+    jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+  }).from(el).save().finally(() => {
+    btn.disabled = false;
+    btn.textContent = "Export PDF";
   });
 });
 
-document.addEventListener("click", () => {
-  document.getElementById("basemap-dropdown")?.classList.add("hidden");
+// ── PHONE PANEL TOGGLE ────────────────────────────────────────
+$("panelToggle").addEventListener("click", () => {
+  const collapsed = $("panel").classList.toggle("collapsed");
+  $("panelToggle").setAttribute("aria-expanded", collapsed ? "false" : "true");
+  $("panelToggleLabel").textContent = collapsed ? "Show panel" : "Hide panel";
 });
 
-// ── ABOUT TOGGLE ──────────────────────────────────────────────
-document.getElementById("about-toggle")?.addEventListener("click", function () {
-  document.getElementById("about-panel")?.classList.toggle("hidden");
-  setTimeout(() => map.invalidateSize(), 50);
-});
-
-// ── DISCLAIMER ────────────────────────────────────────────────
-document.getElementById("disclaimer-toggle")?.addEventListener("click", () => {
-  document.getElementById("disclaimer-panel").classList.toggle("hidden");
-  document.getElementById("disclaimer-toggle").classList.toggle("open");
-});
-
-// ── CLICK MARKER ──────────────────────────────────────────────
-const markerIcon = L.divIcon({
-  className: "",
-  html: '<div class="click-marker-dot"></div>',
-  iconSize: [12, 12],
-  iconAnchor: [6, 6],
-});
-
-let activeMarker = null;
-
-function placeMarker(latlng) {
-  if (activeMarker) map.removeLayer(activeMarker);
-  activeMarker = L.marker(latlng, { icon: markerIcon }).addTo(map);
+function openPanelOnPhone() {
+  if ($("panel").classList.contains("collapsed")) $("panelToggle").click();
 }
 
-// ── SIDEBAR HELPERS ───────────────────────────────────────────
-const sidebar        = document.getElementById("sidebar");
-const sidebarLoading = document.getElementById("sidebar-loading");
-const cardsScroll    = document.getElementById("cards-scroll");
-const coordsEl       = document.getElementById("sidebar-coords");
-const locationEl     = document.getElementById("sidebar-location");
-const dateEl         = document.getElementById("sidebar-date");
-const clickHint      = document.getElementById("click-hint");
-
-function showSidebar()  { sidebar.classList.add("open"); }
-
-function showLoading() {
-  sidebarLoading.style.display = "flex";
-  cardsScroll.style.display    = "none";
+// ── API ───────────────────────────────────────────────────────
+function fetchWithTimeout(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { signal: ctl.signal }).finally(() => clearTimeout(t));
 }
 
-function showCards() {
-  sidebarLoading.style.display = "none";
-  cardsScroll.style.display    = "flex";
-  document.getElementById("sidebar-footer-actions")?.classList.remove("hidden");
-}
-
-function showError(msg) {
-  sidebarLoading.style.display = "none";
-  cardsScroll.style.display    = "flex";
-  cardsScroll.innerHTML = `<div class="error-msg">${msg}</div>`;
-}
-
-function formatCoords(lat, lon) {
-  const latDir = lat >= 0 ? "N" : "S";
-  const lonDir = lon >= 0 ? "E" : "W";
-  return `${Math.abs(lat).toFixed(4)}° ${latDir}  ·  ${Math.abs(lon).toFixed(4)}° ${lonDir}`;
-}
-
-async function reverseGeocode(lat, lon) {
+async function fetchSample(lat, lng) {
   try {
-    const resp = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`,
-      { headers: { "Accept-Language": "en" } }
-    );
-    const data = await resp.json();
-    const addr = data.address || {};
-    return addr.city || addr.town || addr.village || addr.county || addr.state || "California";
+    const r = await fetchWithTimeout(`${API_URL}/sample?lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}`, 45000);
+    return r.ok ? await r.json() : null;
+  } catch (err) {
+    console.error("Sample error:", err);
+    return null;
+  }
+}
+
+async function fetchHistory(lat, lng) {
+  try {
+    const r = await fetchWithTimeout(`${API_URL}/history?lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&limit=91`, 90000);
+    if (!r.ok) return null;
+    return (await r.json()).history || null;
+  } catch (err) {
+    console.error("History error:", err);
+    return null;
+  }
+}
+
+async function reverseGeocode(lat, lng) {
+  try {
+    const r = await fetchWithTimeout(
+      `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&zoom=12`, 8000);
+    const a = (await r.json()).address || {};
+    return a.city || a.town || a.village || a.hamlet || a.county || "California";
   } catch {
     return "California";
   }
 }
 
-// ── SIDEBAR CLOSE BUTTON ──────────────────────────────────────
-(function addSidebarCloseButton() {
-  const header = document.getElementById("sidebar-header");
-  if (!header) return;
-  const btn = document.createElement("button");
-  btn.id = "sidebar-close";
-  btn.setAttribute("aria-label", "Close panel");
-  btn.textContent = "\u2715";
-  btn.addEventListener("click", () => sidebar.classList.remove("open"));
-  header.style.position = "relative";
-  header.appendChild(btn);
-})();
-
-// ── EXPORT PDF ────────────────────────────────────────────────
-document.getElementById("export-pdf-btn")?.addEventListener("click", function () {
-  const btn = this;
-  btn.disabled = true;
-  btn.textContent = "Generating PDF...";
-
-  const lat     = coordsEl?.textContent || "-";
-  const name    = locationEl?.textContent || "Location Report";
-  const dateStr = dateEl?.textContent || "";
-  const generated = new Date().toLocaleString();
-
-  const printEl = document.createElement("div");
-  printEl.style.cssText = "font-family:Arial,sans-serif;color:#111;background:#fff;padding:24px;max-width:680px;";
-  printEl.innerHTML = `
-    <h1 style="margin:0 0 4px;font-size:18px;color:#0c1f2c;">Spectral Glimpse - Spectral Index Report</h1>
-    <p style="margin:0 0 2px;font-size:12px;color:#555;">${name}</p>
-    <p style="margin:0 0 2px;font-size:11px;color:#888;">${lat}</p>
-    ${dateStr ? `<p style="margin:0 0 4px;font-size:11px;color:#888;">${dateStr}</p>` : ""}
-    <p style="margin:0 0 16px;font-size:11px;color:#888;">Generated: ${generated}</p>
-    <hr style="border:none;border-top:1px solid #ddd;margin-bottom:16px;">
-  `;
-
-  if (!lastApiData) {
-    btn.disabled = false;
-    btn.textContent = "\u2B07 Export PDF Report";
-    return;
-  }
-
-  const INDEX_ORDER = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"];
-  const FULL_NAMES = {
-    ndvi: "Normalized Difference Vegetation Index",
-    evi2: "Enhanced Vegetation Index 2",
-    ndmi: "Normalized Difference Moisture Index",
-    ndsi: "Normalized Difference Snow Index",
-    bsi:  "Bare Soil Index",
-  };
-
-  INDEX_ORDER.forEach(key => {
-    const idx = lastApiData.indices[key];
-    if (!idx) return;
-    const cfg = INDEX_CONFIG[key] || {};
-
-    const history = (lastApiData.history && lastApiData.history[key]) || [];
-    const values  = history.map(h => h.value);
-    const avg     = values.length ? (values.reduce((a,b) => a+b,0) / values.length).toFixed(3) : "N/A";
-    const hi      = values.length ? Math.max(...values).toFixed(3) : "N/A";
-    const lo      = values.length ? Math.min(...values).toFixed(3) : "N/A";
-
-    let trendStr = "Stable";
-    if (values.length >= 6) {
-      const third     = Math.floor(values.length / 3);
-      const earlyAvg  = values.slice(0, third).reduce((a,b)=>a+b,0) / third;
-      const recentAvg = values.slice(-third).reduce((a,b)=>a+b,0) / third;
-      const delta     = recentAvg - earlyAvg;
-      const range     = (cfg.max ?? 1) - (cfg.min ?? -1);
-      if (delta > range * 0.04)       trendStr = "Increasing over 2 years";
-      else if (delta < -range * 0.04) trendStr = "Decreasing over 2 years";
-    }
-
-    const section = document.createElement("div");
-    section.style.cssText = "margin-bottom:16px;padding:12px;border:1px solid #ddd;border-radius:6px;background:#f9f9f9;page-break-inside:avoid;";
-    section.innerHTML = `
-      <div style="font-size:10px;font-weight:600;color:#6a8fa8;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:4px;">${key.toUpperCase()}</div>
-      <div style="font-size:16px;font-weight:600;color:#0c1f2c;margin-bottom:6px;">${FULL_NAMES[key] || idx.label}</div>
-      <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
-        <div style="background:#fff;border:1px solid #ddd;border-radius:5px;padding:7px 12px;min-width:80px;text-align:center;">
-          <div style="font-size:18px;font-weight:600;color:#0c1f2c;">${idx.value !== null ? idx.value.toFixed(3) : "N/A"}</div>
-          <div style="font-size:9px;color:#7a9ab0;text-transform:uppercase;margin-top:2px;">Current</div>
-        </div>
-        <div style="background:#fff;border:1px solid #ddd;border-radius:5px;padding:7px 12px;min-width:80px;text-align:center;">
-          <div style="font-size:18px;font-weight:600;color:#0c1f2c;">${avg}</div>
-          <div style="font-size:9px;color:#7a9ab0;text-transform:uppercase;margin-top:2px;">2-yr Avg</div>
-        </div>
-        <div style="background:#fff;border:1px solid #ddd;border-radius:5px;padding:7px 12px;min-width:80px;text-align:center;">
-          <div style="font-size:18px;font-weight:600;color:#0c1f2c;">${lo}</div>
-          <div style="font-size:9px;color:#7a9ab0;text-transform:uppercase;margin-top:2px;">2-yr Low</div>
-        </div>
-        <div style="background:#fff;border:1px solid #ddd;border-radius:5px;padding:7px 12px;min-width:80px;text-align:center;">
-          <div style="font-size:18px;font-weight:600;color:#0c1f2c;">${hi}</div>
-          <div style="font-size:9px;color:#7a9ab0;text-transform:uppercase;margin-top:2px;">2-yr High</div>
-        </div>
-        <div style="background:#fff;border:1px solid #ddd;border-radius:5px;padding:7px 12px;min-width:80px;text-align:center;">
-          <div style="font-size:13px;font-weight:600;color:#0c1f2c;">${trendStr}</div>
-          <div style="font-size:9px;color:#7a9ab0;text-transform:uppercase;margin-top:2px;">Trend</div>
-        </div>
-      </div>
-      ${idx.interpretation ? `<p style="font-size:11px;color:#334155;margin:0 0 8px;font-style:italic;">${idx.interpretation}</p>` : ""}
-      ${cfg.what ? `<p style="font-size:11px;color:#555;margin:0 0 6px;line-height:1.5;"><strong>What it measures:</strong> ${cfg.what}</p>` : ""}
-      ${cfg.equation ? `<p style="font-size:10px;color:#7a9ab0;font-family:monospace;background:#f0f0f0;padding:4px 8px;border-radius:4px;margin:0 0 6px;"><strong>Equation:</strong> ${cfg.equation}</p>` : ""}
-      ${cfg.trend_context ? `<p style="font-size:11px;color:#555;margin:0;line-height:1.5;"><strong>Trend context:</strong> ${cfg.trend_context}</p>` : ""}
-    `;
-    printEl.appendChild(section);
-  });
-
-  const opt = {
-    margin:      [10, 10, 10, 10],
-    filename:    `spectral-glimpse-report-${Date.now()}.pdf`,
-    image:       { type: "jpeg", quality: 0.92 },
-    html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
-    jsPDF:       { unit: "mm", format: "a4", orientation: "portrait" },
-  };
-
-  html2pdf().set(opt).from(printEl).save()
-    .finally(() => {
-      btn.disabled = false;
-      btn.textContent = "\u2B07 Export PDF Report";
-    });
-});
-
-// ── GAUGE SVG ─────────────────────────────────────────────────
-function makeGauge(value, min, max, color, size = 72) {
-  const r = size * 0.37;
-  const cx = size / 2;
-  const cy = size * 0.56;
-  const startAngle = -215;
-  const endAngle   = 35;
-  const totalArc   = endAngle - startAngle;
-  const pct        = Math.max(0, Math.min(1, (value - min) / (max - min)));
-  const fillArc    = totalArc * pct;
-
-  function polar(angle, radius) {
-    const rad = (angle - 90) * Math.PI / 180;
-    return [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
-  }
-
-  function arcPath(a1, a2, rr) {
-    const [x1, y1] = polar(a1, rr);
-    const [x2, y2] = polar(a2, rr);
-    const large = (a2 - a1) > 180 ? 1 : 0;
-    return `M${x1} ${y1} A${rr} ${rr} 0 ${large} 1 ${x2} ${y2}`;
-  }
-
-  const trackD   = arcPath(startAngle, endAngle, r);
-  const endFill  = startAngle + Math.max(fillArc, 1);
-  const fillD    = arcPath(startAngle, endFill, r);
-  const [nx, ny] = polar(startAngle + fillArc, r);
-  const h        = size * 0.72;
-
-  return `
-    <svg width="${size}" height="${h}" viewBox="0 0 ${size} ${h}" xmlns="http://www.w3.org/2000/svg">
-      <path d="${trackD}" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="5" stroke-linecap="round"/>
-      <path d="${fillD}"  fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round"/>
-      <circle cx="${nx.toFixed(2)}" cy="${ny.toFixed(2)}" r="3" fill="${color}"/>
-      <text x="${cx}" y="${(cy+3).toFixed(1)}" text-anchor="middle"
-            font-size="12" font-weight="500" fill="${color}" font-family="monospace">
-        ${value.toFixed(2)}
-      </text>
-    </svg>`;
-}
-
-// ── SPARKLINE ─────────────────────────────────────────────────
-const chartInstances = {};
-
-function renderSparkline(canvasId, labels, values, color, min, max) {
-  const ctx = document.getElementById(canvasId);
-  if (!ctx) return;
-
-  if (chartInstances[canvasId]) {
-    chartInstances[canvasId].destroy();
-    delete chartInstances[canvasId];
-  }
-
-  chartInstances[canvasId] = new Chart(ctx, {
+// ── HELPERS ───────────────────────────────────────────────────
+function lineChart(canvas, hist, cfg, withAxes) {
+  return new Chart(canvas, {
     type: "line",
     data: {
-      labels,
+      labels: hist.map((h) => h.date),
       datasets: [{
-        data: values,
-        borderColor: color,
-        borderWidth: 1.5,
-        pointRadius: 0,
-        pointHoverRadius: 3,
-        pointHoverBackgroundColor: color,
-        fill: true,
-        backgroundColor: hexToRgba(color, 0.08),
-        tension: 0.3,
+        data: hist.map((h) => h.value),
+        borderColor: cfg.color, borderWidth: 1.6,
+        pointRadius: 0, pointHoverRadius: 3, pointHoverBackgroundColor: cfg.color,
+        fill: false, tension: 0.3,
       }],
     },
     options: {
-      responsive: false,
-      animation: { duration: 400 },
+      responsive: true, maintainAspectRatio: false, animation: { duration: 300 },
       plugins: {
         legend: { display: false },
         tooltip: {
-          enabled: true,
-          backgroundColor: "rgba(15,30,43,0.9)",
-          borderColor: "rgba(255,255,255,0.1)",
-          borderWidth: 0.5,
-          titleColor: "#7a9ab0",
-          bodyColor: color,
-          titleFont: { size: 9 },
-          bodyFont: { size: 11, family: "monospace" },
-          callbacks: {
-            title: (items) => items[0].label,
-            label: (item) => item.parsed.y.toFixed(3),
-          },
+          enabled: withAxes,
+          backgroundColor: "rgba(14,21,27,.95)", borderColor: "#2a3b48", borderWidth: 1,
+          titleColor: "#93a7b5", bodyColor: "#e6edf2",
+          titleFont: { family: "DM Mono", size: 10 }, bodyFont: { family: "DM Mono", size: 11 },
+          displayColors: false,
+          callbacks: { label: (i) => `${cfg.label} ${i.parsed.y.toFixed(3)}` },
         },
       },
       scales: {
         x: { display: false },
         y: {
-          display: false,
-          min: min - (max - min) * 0.05,
-          max: max + (max - min) * 0.05,
+          display: withAxes,
+          min: cfg.min - (cfg.max - cfg.min) * 0.05,
+          max: cfg.max + (cfg.max - cfg.min) * 0.05,
+          ticks: {
+            color: "#93a7b5", font: { family: "DM Mono", size: 9 }, maxTicksLimit: 3,
+            callback: (v) => { const r = Math.round(v * 10) / 10; return (r === 0 ? 0 : r).toFixed(1); },
+          },
+          grid: { color: "rgba(255,255,255,.04)" },
+          border: { display: false },
         },
       },
     },
   });
 }
 
-function hexToRgba(hex, alpha) {
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `rgba(${r},${g},${b},${alpha})`;
-}
-
-// ── STATE ─────────────────────────────────────────────────────
-let lastApiData   = null;
-let historyLoaded = false;
-
-// ── EXPORT BUTTON STATE ───────────────────────────────────────
-function setExportBtn(enabled) {
-  const btn = document.getElementById("export-pdf-btn");
-  if (!btn) return;
-  btn.disabled      = !enabled;
-  btn.style.opacity = enabled ? "1" : "0.4";
-  btn.style.cursor  = enabled ? "pointer" : "not-allowed";
-  btn.title = enabled
-    ? "Export PDF report"
-    : "Loading 2-year history - export will be available shortly";
-}
-
-// ── PROGRESS BAR ──────────────────────────────────────────────
-let progressTimer = null;
-
-function startProgressBar() {
-  if (progressTimer) clearInterval(progressTimer);
-  const fill  = document.getElementById("spark-progress-fill");
-  const label = document.getElementById("spark-progress-label");
-  if (!fill || !label) return;
-  let pct = 0;
-  progressTimer = setInterval(() => {
-    const remaining = 90 - pct;
-    const step = Math.max(0.5, remaining * 0.08);
-    pct = Math.min(90, pct + step);
-    fill.style.width  = `${pct.toFixed(1)}%`;
-    label.textContent = `${Math.floor(pct)}%`;
-    if (pct >= 90) clearInterval(progressTimer);
-  }, 1000);
-}
-
-function completeProgressBar() {
-  if (progressTimer) clearInterval(progressTimer);
-  const fill  = document.getElementById("spark-progress-fill");
-  const label = document.getElementById("spark-progress-label");
-  if (!fill || !label) return;
-  fill.style.transition = "width 0.3s ease";
-  fill.style.width  = "100%";
-  label.textContent = "100%";
-}
-
-function failProgressBar() {
-  if (progressTimer) clearInterval(progressTimer);
-  const label = document.getElementById("spark-progress-label");
-  if (!label) return;
-  label.textContent = "timed out - try clicking again";
-  label.style.color = "rgba(251,146,60,0.5)";
-}
-
-// ── MAIN CLICK HANDLER ────────────────────────────────────────
-map.on("click", async function (e) {
-  const { lat, lng } = e.latlng;
-
-  if (lat < 32.5 || lat > 42.1 || lng < -124.5 || lng > -114.1) return;
-
-  placeMarker(e.latlng);
-  clickHint.classList.add("hidden");
-  showSidebar();
-  showLoading();
-
-  coordsEl.textContent   = formatCoords(lat, lng);
-  locationEl.textContent = "Loading...";
-  dateEl.textContent     = "";
-
-  const [locationName, apiData] = await Promise.all([
-    reverseGeocode(lat, lng),
-    fetchSample(lat, lng),
-  ]);
-
-  locationEl.textContent = locationName;
-
-  if (!apiData) {
-    showError("Could not sample this location.<br>Try clicking within California.");
-    return;
-  }
-
-  if (apiData.composite_date) {
-    dateEl.textContent = `VIIRS 8-day · ${apiData.composite_date}`;
-  }
-
-  buildCards(apiData);
-  showCards();
-
-  historyLoaded = false;
-  setExportBtn(false);
-  startProgressBar();
-
-  const history = await fetchHistory(lat, lng);
-
-  if (history) {
-    Object.entries(history).forEach(([key, entries]) => {
-      if (!entries.length) return;
-      const cfg      = INDEX_CONFIG[key] || {};
-      const color    = cfg.color || "#7a9ab0";
-      const min      = cfg.min ?? -1;
-      const max      = cfg.max ?? 1;
-      const canvasId = `spark-${key}`;
-
-      const card = document.querySelector(`[data-index-key="${key}"] .spark-side`);
-      if (card) {
-        card.innerHTML = `<canvas id="${canvasId}" width="158" height="52"></canvas>`;
-      }
-
-      renderSparkline(
-        canvasId,
-        entries.map(h => h.date),
-        entries.map(h => h.value),
-        color, min, max
-      );
-    });
-
-    if (lastApiData) lastApiData.history = history;
-    historyLoaded = true;
-    setExportBtn(true);
-    completeProgressBar();
-  }
-});
-
-// ── API CALLS ─────────────────────────────────────────────────
-async function fetchSample(lat, lon) {
-  if (MOCK_MODE) {
-    await new Promise(r => setTimeout(r, 600));
-    return MOCK_DATA;
-  }
-  try {
-    const sampleResp = await fetch(
-      `${API_URL}/sample?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`
-    );
-    if (!sampleResp.ok) return null;
-    const sampleData = await sampleResp.json();
-    sampleData.history = null;
-    return sampleData;
-  } catch (err) {
-    console.error("API error:", err);
-    return null;
-  }
-}
-
-async function fetchHistory(lat, lon) {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 90000);
-
-    const resp = await fetch(
-      `${API_URL}/history?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&limit=91`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timeout);
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    return data.history || null;
-  } catch (err) {
-    if (err.name === "AbortError") {
-      failProgressBar();
-    }
-    console.error("History API error:", err);
-    return null;
-  }
-}
-
-// ── MODAL HTML ────────────────────────────────────────────────
-document.body.insertAdjacentHTML("beforeend", `
-  <div id="modal-overlay">
-    <div id="modal">
-      <button id="modal-close">&#x2715;</button>
-      <div id="modal-index-name"></div>
-      <div id="modal-index-label"></div>
-      <div id="modal-description"></div>
-      <div class="modal-gauges">
-        <div class="modal-gauge-block">
-          <div id="modal-gauge-current"></div>
-          <div class="modal-gauge-sublabel">current value</div>
-        </div>
-        <div class="modal-gauge-block">
-          <div id="modal-gauge-avg"></div>
-          <div class="modal-gauge-sublabel">2-year average</div>
-        </div>
-        <div class="modal-gauge-block">
-          <div id="modal-gauge-min"></div>
-          <div class="modal-gauge-sublabel">2-year low</div>
-        </div>
-        <div class="modal-gauge-block">
-          <div id="modal-gauge-max"></div>
-          <div class="modal-gauge-sublabel">2-year high</div>
-        </div>
-      </div>
-      <div id="modal-chart-wrap">
-        <div id="modal-chart-title">2-YEAR HISTORY - 8-DAY COMPOSITES</div>
-        <canvas id="modal-chart" height="140"></canvas>
-      </div>
-      <div id="modal-trend-wrap" style="margin-bottom:14px;"></div>
-      <div id="modal-interpretation">
-        <div class="interp-label">CURRENT CONDITIONS</div>
-        <div id="modal-interp-text"></div>
-      </div>
-    </div>
-  </div>
-`);
-
-// ── BUILD CARDS ───────────────────────────────────────────────
-function buildCards(data) {
-  lastApiData = data;
-  cardsScroll.innerHTML = "";
-
-  const loadMessages = [
-    "pulling 2 years of satellite data",
-    "free data takes a moment \uD83D\uDEF0\uFE0F",
-    "good things come to those who wait",
-    "querying the archive...",
-    "worth the wait, we promise",
-    "just remember, this is still free",
-    "man that's a lot of data!",
-  ];
-  const randomMsg = loadMessages[Math.floor(Math.random() * loadMessages.length)];
-
-  const INDEX_ORDER = ["ndvi", "evi2", "ndmi", "ndsi", "bsi"];
-  INDEX_ORDER.forEach((key, i) => {
-    const idx = data.indices[key];
-    if (!idx) return;
-    const cfg      = INDEX_CONFIG[key] || {};
-    const color    = cfg.color || "#7a9ab0";
-    const min      = cfg.min ?? -1;
-    const max      = cfg.max ?? 1;
-    const canvasId = `spark-${key}`;
-
-    const hasHistory = data.history && data.history[key] && data.history[key].length;
-
-    const sparkHTML = hasHistory
-      ? `<canvas id="${canvasId}" width="158" height="52"></canvas>`
-      : i === 0
-        ? `<div class="spark-skeleton" id="spark-progress-card" style="position:relative;">
-             <div style="position:absolute;inset:0;display:flex;align-items:center;
-               justify-content:center;font-size:9px;color:rgba(255,255,255,0.3);
-               font-family:monospace;white-space:nowrap;overflow:hidden;padding:0 6px 14px;">
-               ${randomMsg}
-             </div>
-             <div class="spark-progress-wrap">
-               <div class="spark-progress-track">
-                 <div class="spark-progress-fill" id="spark-progress-fill"></div>
-               </div>
-               <div class="spark-progress-label" id="spark-progress-label">0%</div>
-             </div>
-           </div>`
-        : `<div class="spark-skeleton"></div>`;
-
-    const card = document.createElement("div");
-    card.className = "index-card";
-    card.dataset.indexKey = key;
-    card.style.cursor = "pointer";
-    card.innerHTML = `
-      <div class="card-name">${idx.label || key.toUpperCase()}</div>
-      <div class="card-body">
-        <div class="gauge-side">
-          ${idx.value !== null
-            ? makeGauge(idx.value, min, max, color)
-            : `<div style="width:72px;height:52px;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--panel-text-label);">no data</div>`
-          }
-        </div>
-        <div class="spark-side">${sparkHTML}</div>
-      </div>
-      <div class="card-interp">${idx.interpretation || ""}</div>
-    `;
-    cardsScroll.appendChild(card);
-
-    card.addEventListener("click", () => {
-      if (lastApiData) openModal(key, lastApiData);
-    });
-
-    if (hasHistory) {
-      renderSparkline(
-        canvasId,
-        data.history[key].map(h => h.date),
-        data.history[key].map(h => h.value),
-        color, min, max
-      );
-    }
-  });
-}
-
-// ── MODAL OPEN ────────────────────────────────────────────────
-function openModal(key, data) {
-  const idx     = data.indices[key];
-  const cfg     = INDEX_CONFIG[key] || {};
-  const color   = cfg.color || "#7a9ab0";
-  const min     = cfg.min ?? -1;
-  const max     = cfg.max ?? 1;
-  const history = (data.history && data.history[key]) || [];
-  const values  = history.map(h => h.value);
-  const labels  = history.map(h => h.date);
-
-  const avg   = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
-  const hiVal = values.length ? Math.max(...values) : null;
-  const loVal = values.length ? Math.min(...values) : null;
-
-  let trendClass = "trend-flat";
-  let trendLabel = "Stable trend";
-  let trendArrow = "\u2192";
+function summarize(values, cfg) {
+  if (!values.length) return { avg: "-", hi: "-", lo: "-", trend: "-" };
+  const avg = values.reduce((a, b) => a + b, 0) / values.length;
+  let trend = "Steady";
   if (values.length >= 6) {
-    const third     = Math.floor(values.length / 3);
-    const earlyAvg  = values.slice(0, third).reduce((a,b) => a+b,0) / third;
-    const recentAvg = values.slice(-third).reduce((a,b) => a+b,0) / third;
-    const delta     = recentAvg - earlyAvg;
-    const threshold = (max - min) * 0.04;
-    if (delta > threshold)       { trendClass = "trend-up";   trendLabel = "Increasing over 2 years"; trendArrow = "\u2191"; }
-    else if (delta < -threshold) { trendClass = "trend-down"; trendLabel = "Decreasing over 2 years"; trendArrow = "\u2193"; }
+    const third = Math.floor(values.length / 3);
+    const early = values.slice(0, third).reduce((a, b) => a + b, 0) / third;
+    const late = values.slice(-third).reduce((a, b) => a + b, 0) / third;
+    const delta = late - early;
+    const band = (cfg.max - cfg.min) * 0.04;
+    if (delta > band) trend = "Rising";
+    else if (delta < -band) trend = "Falling";
   }
-
-  document.getElementById("modal-index-name").textContent = key.toUpperCase();
-
-  const FULL_NAMES = {
-    ndvi: "Normalized Difference Vegetation Index",
-    evi2: "Enhanced Vegetation Index 2",
-    ndmi: "Normalized Difference Moisture Index",
-    ndsi: "Normalized Difference Snow Index",
-    bsi:  "Bare Soil Index",
-  };
-  document.getElementById("modal-index-label").textContent =
-    FULL_NAMES[key] || idx.label || key.toUpperCase();
-
-  document.getElementById("modal-description").innerHTML = `
-    <div style="margin-bottom:10px;">${cfg.what || idx.description || ""}</div>
-    <div style="background:rgba(255,255,255,0.04);border:0.5px solid var(--panel-border);
-      border-radius:8px;padding:8px 12px;margin-bottom:10px;
-      font-family:monospace;font-size:11px;color:var(--panel-text-muted);">
-      <span style="color:var(--panel-text-label);font-size:10px;letter-spacing:0.05em;">EQUATION &nbsp;</span>
-      ${cfg.equation || ""}
-    </div>
-    ${cfg.trend_context ? `
-    <div style="font-size:11px;color:var(--panel-text-label);line-height:1.6;
-      border-top:0.5px solid var(--panel-border);padding-top:10px;">
-      <span style="font-size:10px;letter-spacing:0.05em;color:var(--panel-text-label);">TREND CONTEXT &nbsp;</span><br/>
-      ${cfg.trend_context}
-    </div>` : ""}
-  `;
-
-  document.getElementById("modal-gauge-current").innerHTML =
-    idx.value !== null ? makeGauge(idx.value, min, max, color, 90)
-    : "<div style='color:var(--panel-text-label);font-size:11px;'>no data</div>";
-  document.getElementById("modal-gauge-avg").innerHTML =
-    avg !== null ? makeGauge(parseFloat(avg.toFixed(3)), min, max, color, 90)
-    : "<div style='color:var(--panel-text-label);font-size:11px;'>-</div>";
-  document.getElementById("modal-gauge-min").innerHTML =
-    loVal !== null ? makeGauge(parseFloat(loVal.toFixed(3)), min, max, color, 90)
-    : "<div style='color:var(--panel-text-label);font-size:11px;'>-</div>";
-  document.getElementById("modal-gauge-max").innerHTML =
-    hiVal !== null ? makeGauge(parseFloat(hiVal.toFixed(3)), min, max, color, 90)
-    : "<div style='color:var(--panel-text-label);font-size:11px;'>-</div>";
-
-  document.getElementById("modal-trend-wrap").innerHTML =
-    `<div class="modal-trend-badge ${trendClass}">
-       <span>${trendArrow}</span><span>${trendLabel}</span>
-     </div>`;
-
-  document.getElementById("modal-interp-text").textContent = idx.interpretation || "";
-
-  const modalCanvas = document.getElementById("modal-chart");
-  modalCanvas.width = modalCanvas.parentElement.clientWidth - 28;
-
-  if (chartInstances["modal-chart"]) {
-    chartInstances["modal-chart"].destroy();
-    delete chartInstances["modal-chart"];
-  }
-
-  if (values.length) {
-    chartInstances["modal-chart"] = new Chart(modalCanvas, {
-      type: "line",
-      data: {
-        labels,
-        datasets: [{
-          data: values,
-          borderColor: color,
-          borderWidth: 2,
-          pointRadius: 0,
-          pointHoverRadius: 4,
-          pointHoverBackgroundColor: color,
-          fill: true,
-          backgroundColor: hexToRgba(color, 0.08),
-          tension: 0.3,
-        }],
-      },
-      options: {
-        responsive: false,
-        animation: { duration: 300 },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            enabled: true,
-            backgroundColor: "rgba(15,30,43,0.95)",
-            borderColor: "rgba(255,255,255,0.1)",
-            borderWidth: 0.5,
-            titleColor: "#7a9ab0",
-            bodyColor: color,
-            titleFont: { size: 10 },
-            bodyFont: { size: 12, family: "monospace" },
-            callbacks: {
-              title: (items) => items[0].label,
-              label: (item) => `  ${item.parsed.y.toFixed(3)}`,
-            },
-          },
-        },
-        scales: {
-          x: {
-            display: true,
-            ticks: { color: "#4d7a96", font: { size: 9 }, maxTicksLimit: 8, maxRotation: 0 },
-            grid:  { color: "rgba(255,255,255,0.03)" },
-          },
-          y: {
-            display: true,
-            min: min - (max - min) * 0.05,
-            max: max + (max - min) * 0.05,
-            ticks: { color: "#4d7a96", font: { size: 9 }, maxTicksLimit: 5 },
-            grid:  { color: "rgba(255,255,255,0.03)" },
-          },
-        },
-      },
-    });
-  }
-
-  document.getElementById("modal-overlay").classList.add("open");
-  document.body.style.overflow = "hidden";
+  return { avg: avg.toFixed(2), hi: Math.max(...values).toFixed(2), lo: Math.min(...values).toFixed(2), trend };
 }
 
-// ── MODAL CLOSE ───────────────────────────────────────────────
-function closeModal() {
-  document.getElementById("modal-overlay").classList.remove("open");
-  document.body.style.overflow = "";
+function formatCoords(lat, lng) {
+  return `${Math.abs(lat).toFixed(4)}° ${lat >= 0 ? "N" : "S"} · ${Math.abs(lng).toFixed(4)}° ${lng >= 0 ? "E" : "W"}`;
 }
 
-document.getElementById("modal-close").addEventListener("click", closeModal);
-document.getElementById("modal-overlay").addEventListener("click", function(e) {
-  if (e.target === this) closeModal();
-});
-document.addEventListener("keydown", function(e) {
-  if (e.key === "Escape") closeModal();
-});
+// "Nov 09 2026" -> "Nov 9, 2026"
+function prettyDate(label) {
+  const m = /^([A-Za-z]{3}) (\d{1,2}) (\d{4})$/.exec(label || "");
+  return m ? `${m[1]} ${parseInt(m[2], 10)}, ${m[3]}` : label;
+}
+// "Nov 09 2026" -> "Nov 2026"
+function shortDate(label) {
+  const m = /^([A-Za-z]{3}) \d{1,2} (\d{4})$/.exec(label || "");
+  return m ? `${m[1]} ${m[2]}` : label;
+}
+
+function fmt(v, digits) {
+  return Number(v).toFixed(digits);
+}
+
+// ── START ─────────────────────────────────────────────────────
+updateIndexPanel();
+loadOverlays();

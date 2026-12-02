@@ -1,11 +1,12 @@
 """
-Spectral Glimpse — main.py
-VERSION: 2026-05-13.a
+Spectral Glimpse: main.py
+VERSION: 2026-12-01.a
 -------
 Entrypoint for the Spectral Glimpse pipeline.
 Runs the full pipeline:
   1. Authenticate with NASA Earthdata
-  2. Search and download VIIRS VNP09H1 tiles
+  2. Search for VIIRS tiles (NOAA-20 VJ109H1) and skip dates already processed,
+     then download only the new ones
   3. Extract bands and compute indices
   4. Write per-tile COGs
   5. Mosaic and clip to California
@@ -13,15 +14,19 @@ Runs the full pipeline:
   7. Write one manifest entry per unique acquisition date
 
 Designed to run as a Cloud Run job on a schedule (every 8 days).
-Credentials are passed as environment variables — never hardcoded.
+Credentials are passed as environment variables, never hardcoded.
 
 Environment variables required:
-    EARTHDATA_USERNAME    — NASA Earthdata username
-    EARTHDATA_PASSWORD    — NASA Earthdata password
-    R2_ACCOUNT_ID         — Cloudflare account ID
-    R2_ACCESS_KEY_ID      — R2 access key
-    R2_SECRET_ACCESS_KEY  — R2 secret key
-    R2_BUCKET_NAME        — R2 bucket name
+    EARTHDATA_USERNAME    NASA Earthdata username
+    EARTHDATA_PASSWORD    NASA Earthdata password
+    R2_ACCOUNT_ID         Cloudflare account ID
+    R2_ACCESS_KEY_ID      R2 access key
+    R2_SECRET_ACCESS_KEY  R2 secret key
+    R2_BUCKET_NAME        R2 bucket name
+
+Optional:
+    DAYS_BACK             How many days back to search (default 40).
+                          Set higher for a one-time backfill run.
 """
 
 import os
@@ -29,7 +34,7 @@ import boto3
 import json
 from pathlib import Path
 from datetime import date, timedelta
-from pipeline.fetch import authenticate, search_tiles, download_tiles
+from pipeline.fetch import authenticate, search_tiles, download_tiles, granule_date_key
 from pipeline.cog import extract_bands, write_cog
 from pipeline.indices import compute_indices
 from pipeline.mosaic import fetch_california_boundary, mosaic_and_clip, INDEX_NAMES
@@ -73,24 +78,36 @@ def upload_to_r2(local_path: Path, r2_key: str):
 def group_files_by_date(hdf_files: list) -> dict:
     """
     Groups HDF5 files by their acquisition date extracted from the filename.
-    Format: VNP09H1.AYYYYDDD.hXXvYY...
+    Format: VJ109H1.AYYYYDDD.hXXvYY... (or VNP09H1 for older Suomi NPP files)
     Returns a dict like: { "20260501": [Path, Path, ...], "20260423": [...] }
     Prints a warning and skips any file whose date cannot be parsed.
     """
     groups = {}
     for f in hdf_files:
         try:
-            part = f.name.split(".")[1]   # e.g. A2026121
-            year = int(part[1:5])
-            jday = int(part[5:8])
-            d    = date(year, 1, 1) + timedelta(days=jday - 1)
-            key  = d.strftime("%Y%m%d")
+            key = granule_date_key(f.name)
             if key not in groups:
                 groups[key] = []
             groups[key].append(f)
         except Exception as e:
-            print(f"  ⚠️  Could not parse date from {f.name}: {e} — skipping")
+            print(f"  ⚠️  Could not parse date from {f.name}: {e}, skipping")
     return groups
+
+
+# ── MANIFEST READ ────────────────────────────────────────────────────────────
+def get_processed_dates() -> set:
+    """
+    Returns the set of YYYYMMDD dates already in the manifest,
+    so the pipeline can skip downloading tiles it has already processed.
+    """
+    s3     = get_r2_client()
+    bucket = os.environ["R2_BUCKET_NAME"]
+    try:
+        resp     = s3.get_object(Bucket=bucket, Key="manifest.json")
+        manifest = json.loads(resp["Body"].read().decode("utf-8"))
+        return {e["date"] for e in manifest}
+    except Exception:
+        return set()
 
 
 # ── MANIFEST UPDATE ───────────────────────────────────────────────────────────
@@ -107,7 +124,7 @@ def update_manifest(composite_date: str, date_label: str, index_names: list):
     # Don't add a duplicate entry if this date already exists
     existing_dates = [e["date"] for e in manifest]
     if composite_date in existing_dates:
-        print(f"  ℹ️  {composite_date} already in manifest — skipping duplicate")
+        print(f"  ℹ️  {composite_date} already in manifest, skipping duplicate")
         return
 
     entry = {
@@ -129,7 +146,7 @@ def update_manifest(composite_date: str, date_label: str, index_names: list):
         Body=json.dumps(manifest, indent=2).encode("utf-8"),
         ContentType="application/json"
     )
-    print(f"  Manifest updated — {composite_date} added")
+    print(f"  Manifest updated: {composite_date} added")
 
 
 # ── PROCESS ONE DATE ──────────────────────────────────────────────────────────
@@ -189,10 +206,30 @@ def run():
     print("  Authenticated\n")
 
     print("Step 2: Searching for tiles...")
-    granules = search_tiles(days_back=16)
+    days_back = int(os.environ.get("DAYS_BACK", "40"))
+    granules  = search_tiles(days_back=days_back)
     if not granules:
         print("  No granules found. Exiting.")
         return
+
+    # Skip any date that is already in the manifest
+    processed = get_processed_dates()
+    new_granules = []
+    for g in granules:
+        try:
+            key = granule_date_key(g["umm"]["GranuleUR"])
+        except Exception:
+            new_granules.append(g)   # can't tell, so process it to be safe
+            continue
+        if key not in processed:
+            new_granules.append(g)
+
+    skipped = len(granules) - len(new_granules)
+    print(f"  {skipped} tile(s) skipped (date already processed), {len(new_granules)} new")
+    if not new_granules:
+        print("  Nothing new to process. Exiting.")
+        return
+    granules = new_granules
 
     print("\nStep 3: Downloading tiles...")
     hdf_files = download_tiles(granules, DATA_DIR)

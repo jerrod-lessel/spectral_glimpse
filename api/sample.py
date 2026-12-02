@@ -129,13 +129,6 @@ def interpret(index_name: str, value: float) -> str:
             ( 0.5, 0.7,  "Dense healthy vegetation."),
             ( 0.7, 1.0,  "Very dense productive vegetation."),
         ],
-        "nbr": [
-            (-1.0, -0.5, "High likelihood of severe burn. Heavily charred area."),
-            (-0.5, -0.25,"Moderate to high burn severity."),
-            (-0.25, 0.1, "Low burn severity or recently disturbed ground."),
-            ( 0.1, 0.4,  "Sparse or stressed vegetation."),
-            ( 0.4, 1.0,  "Healthy unburned vegetation."),
-        ],
         "ndmi": [
             (-1.0, -0.2, "Very dry vegetation. Elevated fire risk."),
             (-0.2,  0.0, "Dry to moderately dry vegetation."),

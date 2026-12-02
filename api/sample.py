@@ -13,6 +13,10 @@ Endpoints:
     GET /history?lat=&lon=&index=
         Returns 2-year time series for a single index at a lat/lon point.
 
+    GET /overlays
+        Returns the newest colored map overlays (one PNG per index),
+        their map bounds, and the composite date.
+
 Environment variables required:
     R2_ACCOUNT_ID         -- Cloudflare account ID
     R2_ACCESS_KEY_ID      -- R2 access key
@@ -162,6 +166,37 @@ def interpret(index_name: str, value: float) -> str:
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "service": "spectral-glimpse-api"})
+
+
+@app.route("/overlays")
+def overlays():
+    """
+    Returns overlays/latest.json from R2 with full public URLs added,
+    so the frontend can lay each index image over the map.
+
+    Response:
+    {
+        "date": "20261109",
+        "date_label": "Nov 09 2026",
+        "bounds": [[south, west], [north, east]],
+        "indices": {
+            "ndvi": {"url": "https://.../overlays/ndvi_latest.png?v=20261109",
+                     "label": "NDVI", "vis_min": 0.0, "vis_max": 0.9, "palette": [...]},
+            ...
+        }
+    }
+    """
+    try:
+        s3 = get_s3_client()
+        resp = s3.get_object(Bucket=os.environ["R2_BUCKET_NAME"], Key="overlays/latest.json")
+        info = json.loads(resp["Body"].read().decode("utf-8"))
+    except ClientError:
+        return jsonify({"error": "No overlays available yet."}), 503
+
+    # ?v= changes with each new composite, so browsers never show a stale image
+    for meta in info.get("indices", {}).values():
+        meta["url"] = f"{get_r2_cog_url(meta['key'])}?v={info.get('date', '')}"
+    return jsonify(info)
 
 
 @app.route("/sample")

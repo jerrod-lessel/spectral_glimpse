@@ -1,6 +1,6 @@
 /* ============================================================
    Spectral Glimpse: map.js
-   VERSION: 2026-12-02.b
+   VERSION: 2026-12-03.a
 
    - The newest composite is painted across California as a map layer
      (colored PNGs the pipeline writes, served through the API's /overlays).
@@ -161,8 +161,10 @@ const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
 L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
   maxZoom: 16, attribution: 'Basemap &copy; <a href="https://www.esri.com/">Esri</a> · Data NASA VIIRS',
 }).addTo(map);
+// Hillshade is blended with "multiply" (see style.css) so it only darkens:
+// terrain shadows show, but its flat light gray over the ocean disappears.
 L.tileLayer(ESRI + "Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}", {
-  maxZoom: 16, opacity: 0.4,
+  maxZoom: 16, opacity: 0.6, className: "sg-hillshade",
 }).addTo(map);
 L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", {
   maxZoom: 16, pane: "labels",

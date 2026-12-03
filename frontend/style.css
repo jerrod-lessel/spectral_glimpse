@@ -1,6 +1,6 @@
 /* ============================================================
    Spectral Glimpse: style.css
-   VERSION: 2026-12-02.a
+   VERSION: 2026-12-02.b
    Lessel Geospatial Labs look (matches Scar Threshold):
    Fraunces display, DM Mono body, deep slate, thin lines, square corners.
 ============================================================ */
@@ -131,9 +131,12 @@ a:hover { color: #b9d3e1; }
 .bar-fill { height: 100%; width: 0; background: var(--line-on); transition: width .9s linear; }
 .trend-axis { display: flex; justify-content: space-between; margin-top: 5px; font-size: .64rem; color: var(--ink-dim); }
 
-.rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 12px 0 0; font-size: .72rem; }
-.rows dt { color: var(--ink-dim); }
-.rows dd { margin: 0; text-align: right; }
+.gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: 14px; }
+.gauge { display: flex; flex-direction: column; align-items: center; }
+.gauge svg { width: 100%; max-width: 76px; height: auto; display: block; }
+.gauge .cap { font-size: .62rem; color: var(--ink-dim); margin-top: -2px; }
+.trendline { display: flex; justify-content: space-between; margin: 10px 0 0; font-size: .72rem; }
+.trendline span:first-child { color: var(--ink-dim); }
 
 .actions { display: flex; gap: 8px; margin-top: 14px; }
 .actions button {
@@ -187,14 +190,14 @@ a:hover { color: #b9d3e1; }
   border: 1px solid var(--line); border-radius: 2px; font: inherit; cursor: pointer;
 }
 .all-row {
-  display: grid; grid-template-columns: 64px 70px 1fr; gap: 6px 14px; align-items: center;
+  display: grid; grid-template-columns: 56px 64px 1fr; gap: 6px 14px; align-items: center;
   width: 100%; margin-top: 12px; padding: 12px;
   background: var(--panel-hi); border: 1px solid var(--line); border-radius: 2px;
   color: var(--ink); font: inherit; text-align: left; cursor: pointer;
 }
 .all-row:hover { border-color: var(--line-on); }
 .all-row .k { font-size: .72rem; color: var(--ink-dim); }
-.all-row .v { font-family: Fraunces, Georgia, serif; font-size: 1.5rem; font-weight: 300; }
+.all-row .v svg { width: 64px; height: auto; display: block; }
 .all-row .t { font-size: .7rem; line-height: 1.5; }
 .all-row .spark { grid-column: 1 / -1; position: relative; display: block; height: 44px; }
 
@@ -225,7 +228,8 @@ a:hover { color: #b9d3e1; }
   /* Keep map credits clear of the bottom sheet */
   .leaflet-control-scale { display: none; }
   .leaflet-bottom.leaflet-right { bottom: auto; top: 0; }
-  .all-row { grid-template-columns: 56px 64px 1fr; }
+  .all-row { grid-template-columns: 48px 58px 1fr; }
+  .all-row .v svg { width: 58px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

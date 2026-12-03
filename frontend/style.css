@@ -1,6 +1,6 @@
 /* ============================================================
    Spectral Glimpse: style.css
-   VERSION: 2026-12-02.b
+   VERSION: 2026-12-03.a
    Lessel Geospatial Labs look (matches Scar Threshold):
    Fraunces display, DM Mono body, deep slate, thin lines, square corners.
 ============================================================ */
@@ -202,6 +202,8 @@ a:hover { color: #b9d3e1; }
 .all-row .spark { grid-column: 1 / -1; position: relative; display: block; height: 44px; }
 
 /* ---- Leaflet chrome ----------------------------------------------------- */
+.sg-hillshade { mix-blend-mode: multiply; }
+
 .leaflet-container { font-family: "DM Mono", ui-monospace, monospace; background: var(--bg); }
 .leaflet-control-attribution {
   background: rgba(14,21,27,.82) !important; color: var(--ink-dim) !important;

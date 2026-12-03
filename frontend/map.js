@@ -1,6 +1,6 @@
 /* ============================================================
    Spectral Glimpse: map.js
-   VERSION: 2026-12-02.a
+   VERSION: 2026-12-02.b
 
    - The newest composite is painted across California as a map layer
      (colored PNGs the pipeline writes, served through the API's /overlays).
@@ -322,9 +322,12 @@ function renderReadout() {
   const hist = p.history?.[key] || [];
   const values = hist.map((h) => h.value);
   const s = summarize(values, cfg);
-  $("statAvg").textContent = s.avg;
-  $("statHi").textContent = s.hi;
-  $("statLo").textContent = s.lo;
+  $("gauges").innerHTML = [
+    gaugeSVG(value, cfg, "Now"),
+    gaugeSVG(s.avgNum, cfg, "2-yr avg"),
+    gaugeSVG(s.loNum, cfg, "Low"),
+    gaugeSVG(s.hiNum, cfg, "High"),
+  ].join("");
   $("statTrend").textContent = p.history ? s.trend : "-";
   $("trendStart").textContent = hist.length ? shortDate(hist[0].date) : "";
   $("trendEnd").textContent = hist.length ? shortDate(hist[hist.length - 1].date) : "";
@@ -392,7 +395,7 @@ function openAll() {
     row.setAttribute("aria-label", `Show ${cfg.label} on the map`);
 
     const k = document.createElement("span"); k.className = "k"; k.textContent = cfg.label;
-    const v = document.createElement("span"); v.className = "v"; v.textContent = idx?.value == null ? "-" : idx.value.toFixed(2);
+    const v = document.createElement("span"); v.className = "v"; v.innerHTML = gaugeSVG(idx?.value ?? null, cfg, "");
     const t = document.createElement("span"); t.className = "t"; t.textContent = idx?.interpretation || "No data";
     row.append(k, v, t);
 
@@ -540,16 +543,21 @@ function lineChart(canvas, hist, cfg, withAxes) {
       datasets: [{
         data: hist.map((h) => h.value),
         borderColor: cfg.color, borderWidth: 1.6,
-        pointRadius: 0, pointHoverRadius: 3, pointHoverBackgroundColor: cfg.color,
+        pointRadius: 0, pointHoverRadius: 4, pointHoverBackgroundColor: cfg.color,
         fill: false, tension: 0.3,
       }],
     },
+    plugins: [hoverLine],
     options: {
       responsive: true, maintainAspectRatio: false, animation: { duration: 300 },
+      // Snap to the nearest date anywhere along the chart, at any height,
+      // so the mouse doesn't have to sit exactly on the line.
+      interaction: { mode: "index", intersect: false, axis: "x" },
       plugins: {
         legend: { display: false },
         tooltip: {
-          enabled: withAxes,
+          enabled: true,
+          caretSize: 0, padding: 8,
           backgroundColor: "rgba(14,21,27,.95)", borderColor: "#2a3b48", borderWidth: 1,
           titleColor: "#93a7b5", bodyColor: "#e6edf2",
           titleFont: { family: "DM Mono", size: 10 }, bodyFont: { family: "DM Mono", size: 11 },
@@ -575,8 +583,76 @@ function lineChart(canvas, hist, cfg, withAxes) {
   });
 }
 
+// A thin vertical line at the hovered date, so it's clear which point the
+// tooltip is reading.
+const hoverLine = {
+  id: "hoverLine",
+  afterDatasetsDraw(chart) {
+    const active = chart.tooltip?.getActiveElements?.() || [];
+    if (!active.length) return;
+    const x = active[0].element.x;
+    const { top, bottom } = chart.chartArea;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.strokeStyle = "rgba(230,237,242,.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+    ctx.restore();
+  },
+};
+
+// ── DIALS ─────────────────────────────────────────────────────
+// A 250-degree speedometer arc, open at the bottom: low on the left,
+// high on the right. The filled part ends where the value sits on the
+// index's scale, and it takes the same color the map uses for that value.
+function gaugeSVG(value, cfg, caption) {
+  const W = 76, H = 56, cx = 38, cy = 32, r = 25;
+  const start = -125, sweep = 250;
+  const has = value != null && isFinite(value);
+  const pct = has ? Math.max(0, Math.min(1, (value - cfg.min) / (cfg.max - cfg.min))) : 0;
+  const pt = (deg) => {
+    const rad = (deg - 90) * Math.PI / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  };
+  const arc = (a1, a2) => {
+    const [x1, y1] = pt(a1), [x2, y2] = pt(a2);
+    return `M${x1.toFixed(2)} ${y1.toFixed(2)} A${r} ${r} 0 ${a2 - a1 > 180 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  };
+  const color = paletteColor(cfg.palette, pct);
+  const end = start + Math.max(sweep * pct, 2);
+  const [nx, ny] = pt(end);
+  const fill = has
+    ? `<path d="${arc(start, end)}" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round"/>
+       <circle cx="${nx.toFixed(2)}" cy="${ny.toFixed(2)}" r="3.2" fill="#e6edf2"/>`
+    : "";
+  const label = has ? value.toFixed(2) : "-";
+  return `<span class="gauge"><svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <path d="${arc(start, start + sweep)}" fill="none" stroke="#2a3b48" stroke-width="5" stroke-linecap="round"/>
+      ${fill}
+      <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-family="DM Mono, monospace" font-size="12" fill="#e6edf2">${label}</text>
+    </svg>${caption ? `<span class="cap">${caption}</span>` : ""}</span>`;
+}
+
+// Color from the index palette at a 0..1 position (matches the map layer).
+function paletteColor(palette, t) {
+  const n = palette.length - 1;
+  const i = Math.min(n - 1, Math.floor(t * n));
+  const f = t * n - i;
+  const a = palette[i], b = palette[i + 1];
+  const mix = (k) => parseInt(a.slice(k, k + 2), 16) * (1 - f) + parseInt(b.slice(k, k + 2), 16) * f;
+  let rgb = [mix(0), mix(2), mix(4)];
+  // The darkest palette ends (deep green, deep blue) would vanish on the
+  // dark panel, so lift them toward the text color just enough to show.
+  const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+  if (lum < 0.22) {
+    const k = (0.22 - lum) / 0.22 * 0.55;
+    rgb = rgb.map((c, j) => c * (1 - k) + [230, 237, 242][j] * k);
+  }
+  return `rgb(${rgb.map(Math.round).join(",")})`;
+}
+
 function summarize(values, cfg) {
-  if (!values.length) return { avg: "-", hi: "-", lo: "-", trend: "-" };
+  if (!values.length) return { avg: "-", hi: "-", lo: "-", trend: "-", avgNum: null, hiNum: null, loNum: null };
   const avg = values.reduce((a, b) => a + b, 0) / values.length;
   let trend = "Steady";
   if (values.length >= 6) {
@@ -588,7 +664,8 @@ function summarize(values, cfg) {
     if (delta > band) trend = "Rising";
     else if (delta < -band) trend = "Falling";
   }
-  return { avg: avg.toFixed(2), hi: Math.max(...values).toFixed(2), lo: Math.min(...values).toFixed(2), trend };
+  const hiNum = Math.max(...values), loNum = Math.min(...values);
+  return { avg: avg.toFixed(2), hi: hiNum.toFixed(2), lo: loNum.toFixed(2), trend, avgNum: avg, hiNum, loNum };
 }
 
 function formatCoords(lat, lng) {
